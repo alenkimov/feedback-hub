@@ -1,0 +1,32 @@
+# Copy to projects.yaml (gitignored) or manage via `feedback-hub add-project` / tray UI.
+# Never commit real local paths or private chat IDs to git.
+
+projects:
+  example-music:
+    name: "My Music App"
+    prefix: "HM"
+    root_path: "C:/Projects/MyMusicApp"
+    backlog_rel_path: "docs/BACKLOG.md"
+    chat_id: null
+    areas:
+      - player
+      - karaoke
+      - library
+      - search
+      - offline
+      - tidy
+      - server
+      - other
+
+  example-second:
+    name: "Second Project"
+    prefix: "P2"
+    root_path: "C:/Projects/SecondProject"
+    backlog_rel_path: "docs/BACKLOG.md"
+    chat_id: null
+    areas:
+      - ui
+      - api
+      - core
+      - infra
+      - other

@@ -1,0 +1,19 @@
+# Secrets & local machine bindings (NEVER commit to public GitHub!)
+.env
+.env.*
+!.env.example
+projects.yaml
+state/
+data/
+scratch/
+
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Web frontend
+node_modules/
+dist/
+tsconfig.tsbuildinfo
+*.log
