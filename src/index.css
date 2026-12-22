@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+@layer theme {
+  :root {
+    --bg-canvas: oklch(0.145 0.004 260);
+    --bg-surface: oklch(0.175 0.005 260);
+    --bg-subtle: oklch(0.215 0.006 260);
+    --border-default: oklch(1 0 0 / 0.10);
+    --border-strong: oklch(1 0 0 / 0.18);
+    --text-primary: oklch(0.955 0.004 260);
+    --text-secondary: oklch(0.780 0.008 260);
+    --text-muted: oklch(0.695 0.008 260);
+    --accent: oklch(0.790 0.125 48);
+    --accent-soft: oklch(0.790 0.125 48 / 0.14);
+    --status-ok: oklch(0.770 0.145 152);
+    --status-ok-soft: oklch(0.770 0.145 152 / 0.14);
+    --status-warn: oklch(0.815 0.135 82);
+    --status-warn-soft: oklch(0.815 0.135 82 / 0.14);
+    --status-danger: oklch(0.720 0.165 24);
+    --status-danger-soft: oklch(0.720 0.165 24 / 0.14);
+    --scrollbar-thumb: oklch(0.46 0.008 260);
+    --scrollbar-track: oklch(0.175 0.005 260);
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family:
+      "Segoe UI Variable Text",
+      "Segoe UI",
+      system-ui,
+      -apple-system,
+      sans-serif;
+    font-size: 13px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    overflow: hidden;
+  }
+}
+
+@layer components {
+  .tray-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    width: 100%;
+    background-color: var(--bg-canvas);
+    border: 1px solid var(--border-strong);
+  }
+
+  .tray-scroll {
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  @supports not (scrollbar-color: auto) {
+    .tray-scroll {
+      scrollbar-width: auto;
+    }
+    .tray-scroll::-webkit-scrollbar {
+      width: 8px;
+    }
+    .tray-scroll::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 4px;
+    }
+    .tray-scroll::-webkit-scrollbar-track {
+      background: var(--scrollbar-track);
+    }
+  }
+
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .roster-details > summary {
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .roster-details > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .roster-details::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+
+  .roster-details:not([open])::details-content {
+    block-size: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .roster-details::details-content {
+      transition: block-size 0.2s ease-out, content-visibility 0.2s allow-discrete;
+    }
+    .roster-chevron {
+      transition: rotate 0.18s ease-out;
+    }
+  }
+
+  .roster-details[open] .roster-chevron {
+    rotate: 90deg;
+  }
+
+  dialog.hub-dialog {
+    padding: 0;
+    margin: auto;
+    width: calc(100% - 24px);
+    max-width: 400px;
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+  }
+
+  dialog.hub-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog.hub-dialog::backdrop {
+    background: oklch(0.08 0.004 260 / 0.72);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .hub-input {
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    font-size: 13px;
+    color: var(--text-primary);
+    background-color: var(--bg-canvas);
+    border: 1px solid var(--border-default);
+    border-radius: 6px;
+    outline: none;
+  }
+
+  .hub-input:focus {
+    border-color: var(--accent);
+  }
+}
