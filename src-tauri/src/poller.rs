@@ -313,20 +313,21 @@ async fn handle_message(
         .or(msg.caption.as_deref())
         .unwrap_or("");
 
-    // /whoami in private chat works before owner_tg_id is locked so owner can copy their numeric ID.
-    if msg.chat.kind == "private" {
-        if let Some((cmd, _)) = match_leading_command(text, bot_username) {
-            if cmd == "whoami" {
-                let reply = format!(
-                    "Ваш Telegram ID: <code>{}</code>\nДобавьте <code>FEEDBACK_OWNER_TG_ID={}</code> в файл <code>.env</code>.",
-                    sender.id, sender.id
-                );
+    // /claim <code> (works in DM or group when owner isn't locked yet) & /whoami in private chat
+    if !is_edit {
+        if let Some((cmd, rest)) = match_leading_command(text, bot_username) {
+            if cmd == "claim" {
+                handle_claim_command(client, cfg, msg, sender.id, &rest).await?;
+                return Ok(());
+            }
+            if msg.chat.kind == "private" && cmd == "whoami" {
+                let reply = format!("Ваш Telegram ID: <code>{}</code>", sender.id);
                 let _ = client
                     .send_message(msg.chat.id, &reply, Some("HTML"), Some(msg.message_id))
                     .await;
+                return Ok(());
             }
         }
-        return Ok(());
     }
 
     if !matches!(msg.chat.kind.as_str(), "group" | "supergroup") {
@@ -472,6 +473,45 @@ async fn handle_message(
     Ok(())
 }
 
+async fn handle_claim_command(
+    client: &TelegramClient,
+    cfg: &HubConfig,
+    msg: &Message,
+    sender_id: i64,
+    code_raw: &str,
+) -> anyhow::Result<()> {
+    let hub_store = HubStateStore::open(&cfg.hub_db_path())?;
+    if let Some(existing_owner) = hub_store.effective_owner_tg_id(cfg.owner_tg_id)? {
+        if existing_owner == sender_id {
+            let _ = client
+                .send_message(
+                    msg.chat.id,
+                    "Вы уже назначены владельцем бота. Можно привязывать группы командой <code>/bind &lt;slug&gt;</code>.",
+                    Some("HTML"),
+                    Some(msg.message_id),
+                )
+                .await;
+        }
+        return Ok(());
+    }
+
+    let expected = hub_store.get_or_create_claim_code()?;
+    if code_raw.trim() != expected {
+        return Ok(());
+    }
+
+    hub_store.set_owner_tg_id(sender_id)?;
+    let _ = client
+        .send_message(
+            msg.chat.id,
+            "Готово! Вы назначены владельцем бота. Теперь можно привязывать группы командой <code>/bind &lt;slug&gt;</code>.",
+            Some("HTML"),
+            Some(msg.message_id),
+        )
+        .await;
+    Ok(())
+}
+
 async fn handle_bind_command(
     client: &TelegramClient,
     cfg: &HubConfig,
@@ -479,8 +519,9 @@ async fn handle_bind_command(
     sender_id: i64,
     slug_raw: &str,
 ) -> anyhow::Result<()> {
-    // Strictly owner-locked; if FEEDBACK_OWNER_TG_ID is unset or doesn't match, silently ignore.
-    if cfg.owner_tg_id != Some(sender_id) {
+    let hub_store = HubStateStore::open(&cfg.hub_db_path())?;
+    // Strictly owner-locked (either via .env or via one-time /claim code stored in hub.db).
+    if hub_store.effective_owner_tg_id(cfg.owner_tg_id)? != Some(sender_id) {
         return Ok(());
     }
     let slug = slug_raw.trim().to_lowercase();
@@ -504,7 +545,6 @@ async fn handle_bind_command(
     let prefix = project.prefix.clone();
     save_projects(&cfg.hub_root, &projects)?;
 
-    let hub_store = HubStateStore::open(&cfg.hub_db_path())?;
     let _ = refresh_chat(client, &cfg.hub_root, &hub_store, &slug, msg.chat.id).await;
 
     let reply = format!(

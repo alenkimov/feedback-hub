@@ -132,6 +132,42 @@ impl HubStateStore {
         Ok(next)
     }
 
+    pub fn owner_tg_id(&self) -> Result<Option<i64>> {
+        Ok(self
+            .get_meta("owner_tg_id")?
+            .and_then(|v| v.parse::<i64>().ok()))
+    }
+
+    pub fn set_owner_tg_id(&self, tg_id: i64) -> Result<()> {
+        self.set_meta("owner_tg_id", &tg_id.to_string())?;
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM meta WHERE key = 'claim_code'", [])?;
+        Ok(())
+    }
+
+    pub fn effective_owner_tg_id(&self, env_owner: Option<i64>) -> Result<Option<i64>> {
+        if env_owner.is_some() {
+            return Ok(env_owner);
+        }
+        self.owner_tg_id()
+    }
+
+    pub fn get_or_create_claim_code(&self) -> Result<String> {
+        if let Some(existing) = self.get_meta("claim_code")? {
+            if existing.len() == 4 && existing.chars().all(|c| c.is_ascii_digit()) {
+                return Ok(existing);
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(4821);
+        let mixed = nanos ^ (std::process::id().wrapping_mul(2654435761));
+        let code = format!("{:04}", 1000 + (mixed % 9000));
+        self.set_meta("claim_code", &code)?;
+        Ok(code)
+    }
+
     pub fn get_chat(&self, chat_id: i64) -> Result<Option<ChatRecord>> {
         let conn = self.lock_conn()?;
         let row = conn
@@ -463,5 +499,14 @@ mod tests {
         assert_eq!(members.len(), 2);
         assert_eq!(members[0].role, "creator");
         assert_eq!(members[1].username.as_deref(), Some("bob"));
+
+        assert_eq!(store.effective_owner_tg_id(None).expect("owner0"), None);
+        let code1 = store.get_or_create_claim_code().expect("code1");
+        let code2 = store.get_or_create_claim_code().expect("code2");
+        assert_eq!(code1.len(), 4);
+        assert_eq!(code1, code2);
+        store.set_owner_tg_id(424242).expect("claim");
+        assert_eq!(store.effective_owner_tg_id(None).expect("owner1"), Some(424242));
+        assert_eq!(store.effective_owner_tg_id(Some(999)).expect("env wins"), Some(999));
     }
 }

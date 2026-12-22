@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
+  Check,
   ChevronRight,
+  Copy,
   FileText,
   FolderOpen,
   Paperclip,
@@ -52,6 +54,17 @@ function statusDotColor(status: string): string {
 
 export function ProjectCard({ project }: ProjectCardProps) {
   const [showAllTickets, setShowAllTickets] = useState(false);
+  const [copiedBind, setCopiedBind] = useState(false);
+
+  async function copyBindCommand() {
+    try {
+      await navigator.clipboard.writeText(`/bind ${project.slug}`);
+      setCopiedBind(true);
+      window.setTimeout(() => setCopiedBind(false), 1600);
+    } catch {
+      // Clipboard may be restricted in headless preview
+    }
+  }
 
   const visibleTickets = showAllTickets
     ? project.tickets
@@ -216,11 +229,23 @@ export function ProjectCard({ project }: ProjectCardProps) {
             </div>
           </details>
         ) : (
-          <div className="rounded-md bg-[var(--bg-canvas)] px-2.5 py-2 text-[12px] text-[var(--text-secondary)]">
-            Чат не привязан. Добавьте бота админом в группу и отправьте{" "}
-            <code className="rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[11px] text-[var(--accent)]">
-              /bind {project.slug}
-            </code>
+          <div className="flex items-center justify-between gap-2 rounded-md bg-[var(--bg-canvas)] px-2.5 py-2 text-[12px] text-[var(--text-secondary)]">
+            <span className="min-w-0">
+              Чат не привязан. Отправьте в группе{" "}
+              <code className="rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[11px] text-[var(--accent)]">
+                /bind {project.slug}
+              </code>
+            </span>
+            <button
+              type="button"
+              onClick={copyBindCommand}
+              title="Скопировать команду /bind"
+              aria-label="Скопировать команду /bind"
+              className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+            >
+              {copiedBind ? <Check size={12} /> : <Copy size={12} />}
+              {copiedBind ? "Скопировано" : "Копия"}
+            </button>
           </div>
         )}
       </div>

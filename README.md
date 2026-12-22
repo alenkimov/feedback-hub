@@ -33,7 +33,7 @@
 5. Задай мне одним сообщением 2 вопроса:
    - Токен бота от `@BotFather` (`FEEDBACK_BOT_TOKEN`, с выключенным Group Privacy Mode в настройках бота);
    - Папки проектов на этом ПК, которые нужно сразу подключить (и при желании — прокси для Telegram).
-6. После моего ответа запиши токен в `.env`, зарегистрируй проекты через `feedback-hub.exe add-project ...`, выполни `feedback-hub.exe install-skill` (установит глобальный скилл `~/.agents/skills/feedback-inbox/SKILL.md` и фоновый мост `feedback-hub-bridge` в Antigravity Automations) и запусти трей-приложение `feedback-hub.exe`. Подскажи, как отправить `/whoami` боту в личку для `FEEDBACK_OWNER_TG_ID` и `/bind <slug>` в групповом чате проекта.
+6. После моего ответа запиши токен в `.env`, зарегистрируй проекты через `feedback-hub.exe add-project ...`, выполни `feedback-hub.exe install-skill` (установит глобальный скилл `~/.agents/skills/feedback-inbox/SKILL.md` и фоновый мост `feedback-hub-bridge` в Antigravity Automations) и запусти трей-приложение `feedback-hub.exe`. Подскажи скопировать одноразовый код `/claim <код>` из шапки окна трея и отправить его боту, а затем `/bind <slug>` в групповом чате проекта.
 ````
 
 ---

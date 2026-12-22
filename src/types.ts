@@ -54,7 +54,15 @@ export interface DashboardDto {
   daily_triage_limit: number;
   autostart_enabled: boolean;
   owner_locked: boolean;
+  claim_code: string | null;
   projects: ProjectCardDto[];
+}
+
+export interface ProjectSuggestionDto {
+  name: string;
+  slug: string;
+  prefix: string;
+  backlog_rel_path: string;
 }
 
 export interface AddProjectRequest {

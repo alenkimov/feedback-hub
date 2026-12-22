@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, Plus, RefreshCw } from "lucide-react";
+import { AlertTriangle, Check, Copy, KeyRound, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AddProjectDialog } from "./components/AddProjectDialog";
 import { ProjectCard } from "./components/ProjectCard";
@@ -19,6 +19,17 @@ export function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [copiedClaim, setCopiedClaim] = useState(false);
+
+  async function copyClaimCommand(code: string) {
+    try {
+      await navigator.clipboard.writeText(`/claim ${code}`);
+      setCopiedClaim(true);
+      window.setTimeout(() => setCopiedClaim(false), 1600);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  }
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -119,6 +130,29 @@ export function App() {
           </button>
         </div>
       </header>
+
+      {/* One-time Owner Claim Banner (shown only until owner claims bot via /claim <code>) */}
+      {data?.claim_code && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--accent-soft)] px-3.5 py-2 text-[12px] text-[var(--text-primary)]">
+          <div className="flex min-w-0 items-center gap-2">
+            <KeyRound size={14} className="shrink-0 text-[var(--accent)]" />
+            <span className="truncate">
+              Назначьте владельца: отправьте боту{" "}
+              <code className="font-semibold text-[var(--accent)] tabular">
+                /claim {data.claim_code}
+              </code>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => copyClaimCommand(data.claim_code ?? "")}
+            className="flex h-6 shrink-0 items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)]"
+          >
+            {copiedClaim ? <Check size={11} /> : <Copy size={11} />}
+            {copiedClaim ? "Готово" : "Копия"}
+          </button>
+        </div>
+      )}
 
       {/* Degraded / Error Banner */}
       {(data?.last_error || loadError) && (

@@ -98,7 +98,16 @@ pub struct DashboardDto {
     pub daily_triage_limit: u32,
     pub autostart_enabled: bool,
     pub owner_locked: bool,
+    pub claim_code: Option<String>,
     pub projects: Vec<ProjectCardDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectSuggestionDto {
+    pub name: String,
+    pub slug: String,
+    pub prefix: String,
+    pub backlog_rel_path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -241,6 +250,18 @@ fn get_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<Dashboard
         });
     }
 
+    let owner_id = hub_store
+        .as_ref()
+        .and_then(|s| s.effective_owner_tg_id(cfg.owner_tg_id).ok().flatten())
+        .or(cfg.owner_tg_id);
+    let claim_code = if owner_id.is_none() {
+        hub_store
+            .as_ref()
+            .and_then(|s| s.get_or_create_claim_code().ok())
+    } else {
+        None
+    };
+
     Ok(DashboardDto {
         bot_username: status.bot_username,
         telegram_state: status.telegram_state,
@@ -250,7 +271,8 @@ fn get_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<Dashboard
         daily_triage_count: daily_count,
         daily_triage_limit: cfg.daily_triage_limit,
         autostart_enabled,
-        owner_locked: cfg.owner_tg_id.is_some(),
+        owner_locked: owner_id.is_some(),
+        claim_code,
         projects: cards,
     })
 }
@@ -283,6 +305,86 @@ async fn add_project(
     .map_err(|e| e.to_string())?;
     let _ = state.poller_tx.send(PollerCommand::RefreshChats).await;
     Ok(proj.name)
+}
+
+#[tauri::command]
+fn inspect_project_folder(path: String) -> ProjectSuggestionDto {
+    let dir = PathBuf::from(path.trim());
+    let base = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("project");
+
+    let slug: String = base
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let slug = if slug.is_empty() {
+        "project".to_string()
+    } else {
+        slug
+    };
+
+    let words: Vec<String> = base
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    let mut prefix = String::new();
+    if words.len() >= 2 {
+        for w in words.iter().take(4) {
+            if let Some(ch) = w.chars().next() {
+                prefix.push(ch.to_ascii_uppercase());
+            }
+        }
+    } else if let Some(single) = words.first() {
+        let uppers: String = single.chars().filter(|c| c.is_ascii_uppercase()).collect();
+        if uppers.len() >= 2 && uppers.len() <= 4 {
+            prefix = uppers;
+        } else {
+            prefix = single
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(3)
+                .collect::<String>()
+                .to_uppercase();
+        }
+    }
+    if prefix.is_empty() {
+        prefix = "PRJ".to_string();
+    }
+
+    let backlog_candidates = [
+        "docs/BACKLOG.md",
+        "BACKLOG.md",
+        "docs/ROADMAP.md",
+        "ROADMAP.md",
+        "TODO.md",
+    ];
+    let backlog_rel_path = backlog_candidates
+        .iter()
+        .find(|rel| dir.join(rel).is_file())
+        .copied()
+        .unwrap_or("docs/BACKLOG.md")
+        .to_string();
+
+    ProjectSuggestionDto {
+        name: base.to_string(),
+        slug,
+        prefix,
+        backlog_rel_path,
+    }
 }
 
 #[tauri::command]
@@ -419,6 +521,7 @@ pub fn run_tray_app() -> anyhow::Result<()> {
             get_dashboard,
             refresh_chats,
             add_project,
+            inspect_project_folder,
             open_local_path,
             set_autostart,
             pick_folder,
