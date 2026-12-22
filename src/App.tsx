@@ -188,7 +188,11 @@ export function App() {
         ) : (
           <div>
             {(data?.projects ?? []).map((proj) => (
-              <ProjectCard key={proj.slug} project={proj} />
+              <ProjectCard
+                key={proj.slug}
+                project={proj}
+                onChanged={loadDashboard}
+              />
             ))}
           </div>
         )}

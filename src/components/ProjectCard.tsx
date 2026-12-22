@@ -6,6 +6,7 @@ import {
   FileText,
   FolderOpen,
   Paperclip,
+  Trash2,
   Users,
 } from "lucide-react";
 import { useState } from "react";
@@ -19,9 +20,11 @@ import {
   statusLabel,
 } from "../format";
 import type { ProjectCardDto } from "../types";
+import { TrashSection } from "./TrashSection";
 
 interface ProjectCardProps {
   project: ProjectCardDto;
+  onChanged: () => Promise<void>;
 }
 
 const DEFAULT_VISIBLE_TICKETS = 6;
@@ -52,9 +55,20 @@ function statusDotColor(status: string): string {
   }
 }
 
-export function ProjectCard({ project }: ProjectCardProps) {
+export function ProjectCard({ project, onChanged }: ProjectCardProps) {
   const [showAllTickets, setShowAllTickets] = useState(false);
   const [copiedBind, setCopiedBind] = useState(false);
+  const [trashingId, setTrashingId] = useState<string | null>(null);
+
+  async function handleTrashTicket(ticketId: string) {
+    setTrashingId(ticketId);
+    try {
+      await invoke("trash_ticket", { slug: project.slug, ticketId });
+      await onChanged();
+    } finally {
+      setTrashingId(null);
+    }
+  }
 
   async function copyBindCommand() {
     try {
@@ -289,15 +303,27 @@ export function ProjectCard({ project }: ProjectCardProps) {
                     </span>
                   </div>
 
-                  {t.attachment_count > 0 && (
-                    <span
-                      title={`Файлов во вложении: ${t.attachment_count}`}
-                      className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--text-secondary)] tabular"
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {t.attachment_count > 0 && (
+                      <span
+                        title={`Файлов во вложении: ${t.attachment_count}`}
+                        className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)] tabular"
+                      >
+                        <Paperclip size={11} />
+                        {t.attachment_count}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={trashingId === t.id}
+                      onClick={() => void handleTrashTicket(t.id)}
+                      title="Переместить в корзину"
+                      aria-label={`Переместить тикет #${t.id} в корзину`}
+                      className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger)] disabled:opacity-40"
                     >
-                      <Paperclip size={11} />
-                      {t.attachment_count}
-                    </span>
-                  )}
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
                 </div>
 
                 <p className="mt-1 line-clamp-2 text-[13px] font-medium text-[var(--text-primary)]">
@@ -345,6 +371,13 @@ export function ProjectCard({ project }: ProjectCardProps) {
           </button>
         )}
       </div>
+
+      {/* Collapsible Trash Bin (shown only when non-empty) */}
+      <TrashSection
+        slug={project.slug}
+        items={project.trashed_tickets}
+        onChanged={onChanged}
+      />
     </section>
   );
 }

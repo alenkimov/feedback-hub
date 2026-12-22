@@ -236,7 +236,7 @@ pub struct FeedbackStore {
 }
 
 impl FeedbackStore {
-    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
+    pub(crate) fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| anyhow::anyhow!("SQLite store mutex poisoned"))
@@ -274,7 +274,8 @@ impl FeedbackStore {
                 triaged_at TEXT,
                 resolution_note TEXT,
                 author_tg_id INTEGER,
-                author_username TEXT
+                author_username TEXT,
+                prev_status TEXT
              );
              CREATE TABLE IF NOT EXISTS ticket_messages (
                 chat_id INTEGER NOT NULL,
@@ -316,6 +317,9 @@ impl FeedbackStore {
         }
         if !cols.iter().any(|c| c == "author_username") {
             conn.execute("ALTER TABLE tickets ADD COLUMN author_username TEXT", [])?;
+        }
+        if !cols.iter().any(|c| c == "prev_status") {
+            conn.execute("ALTER TABLE tickets ADD COLUMN prev_status TEXT", [])?;
         }
         Ok(())
     }

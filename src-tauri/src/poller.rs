@@ -26,6 +26,8 @@ pub const REACTION_IN_PROGRESS: &str = "👨‍💻";
 pub const REACTION_NEEDS_INFO: &str = "🤔";
 pub const REACTION_DONE: &str = "🎉";
 pub const REACTION_REJECTED: &str = "🗿";
+// Telegram's 73-emoji setMessageReaction whitelist has no 🗑️ or ❌; 👻 is whitelisted and friendly.
+pub const REACTION_TRASHED: &str = "👻";
 
 const ALLOWED_UPDATES: [&str; 4] = ["message", "edited_message", "my_chat_member", "chat_member"];
 const ROSTER_REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -368,6 +370,12 @@ async fn handle_message(
 
     if is_edit {
         if let Some(ticket_id) = store.find_ticket_by_message(msg.chat.id, msg.message_id)? {
+            if store
+                .get_ticket(&ticket_id)?
+                .is_some_and(|t| t.status == "trashed")
+            {
+                return Ok(());
+            }
             let cleaned = detect_report_trigger(text, bot_username)
                 .map(|(_, c)| c)
                 .unwrap_or_else(|| text.trim().to_string());
@@ -416,9 +424,15 @@ async fn handle_message(
         }
     }
 
-    // Reply to an existing tracked ticket or bot reply -> append as follow-up
+    // Reply to an existing tracked ticket or bot reply -> append as follow-up (ignore trashed tickets)
     if let Some(parent) = &msg.reply_to_message {
         if let Some(existing_id) = store.find_ticket_by_message(msg.chat.id, parent.message_id)? {
+            if store
+                .get_ticket(&existing_id)?
+                .is_some_and(|t| t.status == "trashed")
+            {
+                return Ok(());
+            }
             store.append_to_ticket(&existing_id, msg.chat.id, msg.message_id, text.trim(), true)?;
             let mut collected = Vec::new();
             if let Some(gid) = &msg.media_group_id {

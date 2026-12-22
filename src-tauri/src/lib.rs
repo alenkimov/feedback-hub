@@ -8,12 +8,16 @@ pub mod ring;
 pub mod roster;
 pub mod store;
 pub mod telegram;
+pub mod trash;
 
 use crate::cli::register_project;
 use crate::config::{load_hub_config, load_projects, read_bridge_heartbeat, resolve_hub_root};
-use crate::poller::{run_poller_loop, PollerCommand, RuntimeStatus};
+use crate::poller::{
+    run_poller_loop, PollerCommand, RuntimeStatus, REACTION_ACCEPT, REACTION_TRASHED,
+};
 use crate::roster::{load_avatar_data_uri, HubStateStore};
-use crate::store::{FeedbackStore, OPEN_STATUSES};
+use crate::store::{write_queue_markdown, FeedbackStore, TicketRow, OPEN_STATUSES};
+use crate::telegram::TelegramClient;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,6 +89,7 @@ pub struct ProjectCardDto {
     pub in_progress_count: usize,
     pub chat: Option<ChatDto>,
     pub tickets: Vec<TicketDto>,
+    pub trashed_tickets: Vec<TicketDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -121,6 +126,23 @@ pub struct AddProjectRequest {
     pub chat_id: Option<i64>,
 }
 
+fn to_ticket_dto(store: &FeedbackStore, r: TicketRow) -> TicketDto {
+    let att_count = store.list_attachments(&r.id).map(|a| a.len()).unwrap_or(0);
+    TicketDto {
+        title: r.display_title(),
+        author_display: r.display_author(),
+        id: r.id,
+        kind: r.kind,
+        status: r.status,
+        area: r.ai_area.unwrap_or_else(|| "other".to_string()),
+        summary_ru: r.ai_summary_ru,
+        author_tg_id: r.author_tg_id,
+        author_username: r.author_username,
+        attachment_count: att_count,
+        created_at: r.created_at,
+    }
+}
+
 #[tauri::command]
 fn get_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<DashboardDto, String> {
     let cfg = load_hub_config(&state.hub_root);
@@ -152,6 +174,7 @@ fn get_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<Dashboard
         let mut pending_count = 0usize;
         let mut in_progress_count = 0usize;
         let mut tickets_dto = Vec::new();
+        let mut trashed_dto = Vec::new();
 
         if proj.db_path().is_file() {
             if let Ok(store) = FeedbackStore::open(&proj.db_path()) {
@@ -167,23 +190,13 @@ fn get_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<Dashboard
                     }
                     rows.reverse();
                     for r in rows {
-                        let att_count = store
-                            .list_attachments(&r.id)
-                            .map(|a| a.len())
-                            .unwrap_or(0);
-                        tickets_dto.push(TicketDto {
-                            title: r.display_title(),
-                            author_display: r.display_author(),
-                            id: r.id,
-                            kind: r.kind,
-                            status: r.status,
-                            area: r.ai_area.unwrap_or_else(|| "other".to_string()),
-                            summary_ru: r.ai_summary_ru,
-                            author_tg_id: r.author_tg_id,
-                            author_username: r.author_username,
-                            attachment_count: att_count,
-                            created_at: r.created_at,
-                        });
+                        tickets_dto.push(to_ticket_dto(&store, r));
+                    }
+                }
+                if let Ok(mut trashed) = store.list_tickets(Some(&["trashed"]), None) {
+                    trashed.reverse();
+                    for r in trashed {
+                        trashed_dto.push(to_ticket_dto(&store, r));
                     }
                 }
             }
@@ -247,6 +260,7 @@ fn get_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<Dashboard
             in_progress_count,
             chat: chat_dto,
             tickets: tickets_dto,
+            trashed_tickets: trashed_dto,
         });
     }
 
@@ -387,6 +401,99 @@ fn inspect_project_folder(path: String) -> ProjectSuggestionDto {
     }
 }
 
+fn spawn_ticket_reaction(hub_root: PathBuf, chat_id: i64, message_id: i64, emoji: &'static str) {
+    tauri::async_runtime::spawn(async move {
+        let cfg = load_hub_config(&hub_root);
+        if let Some(token) = cfg.bot_token {
+            if let Ok(client) = TelegramClient::new(token, cfg.proxy_url.as_ref()) {
+                let _ = client.set_message_reaction(chat_id, message_id, emoji).await;
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn trash_ticket(
+    state: State<'_, AppState>,
+    slug: String,
+    ticket_id: String,
+) -> Result<(), String> {
+    let projects = load_projects(&state.hub_root).map_err(|e| e.to_string())?;
+    let proj = projects
+        .projects
+        .get(&slug)
+        .ok_or_else(|| format!("Проект '{slug}' не найден"))?;
+    let store = FeedbackStore::open(&proj.db_path()).map_err(|e| e.to_string())?;
+    if let Some(updated) = store.trash_ticket(&ticket_id).map_err(|e| e.to_string())? {
+        let _ = write_queue_markdown(&store, &proj.name, &proj.queue_md_path());
+        spawn_ticket_reaction(
+            state.hub_root.clone(),
+            updated.chat_id,
+            updated.trigger_message_id,
+            REACTION_TRASHED,
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn restore_ticket(
+    state: State<'_, AppState>,
+    slug: String,
+    ticket_id: String,
+) -> Result<(), String> {
+    let projects = load_projects(&state.hub_root).map_err(|e| e.to_string())?;
+    let proj = projects
+        .projects
+        .get(&slug)
+        .ok_or_else(|| format!("Проект '{slug}' не найден"))?;
+    let store = FeedbackStore::open(&proj.db_path()).map_err(|e| e.to_string())?;
+    if let Some(updated) = store.restore_ticket(&ticket_id).map_err(|e| e.to_string())? {
+        let _ = write_queue_markdown(&store, &proj.name, &proj.queue_md_path());
+        spawn_ticket_reaction(
+            state.hub_root.clone(),
+            updated.chat_id,
+            updated.trigger_message_id,
+            REACTION_ACCEPT,
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn purge_ticket(
+    state: State<'_, AppState>,
+    slug: String,
+    ticket_id: String,
+) -> Result<(), String> {
+    let projects = load_projects(&state.hub_root).map_err(|e| e.to_string())?;
+    let proj = projects
+        .projects
+        .get(&slug)
+        .ok_or_else(|| format!("Проект '{slug}' не найден"))?;
+    let store = FeedbackStore::open(&proj.db_path()).map_err(|e| e.to_string())?;
+    store
+        .purge_ticket(&ticket_id, &proj.feedback_dir())
+        .map_err(|e| e.to_string())?;
+    let _ = write_queue_markdown(&store, &proj.name, &proj.queue_md_path());
+    Ok(())
+}
+
+#[tauri::command]
+fn empty_trash(state: State<'_, AppState>, slug: String) -> Result<usize, String> {
+    let projects = load_projects(&state.hub_root).map_err(|e| e.to_string())?;
+    let proj = projects
+        .projects
+        .get(&slug)
+        .ok_or_else(|| format!("Проект '{slug}' не найден"))?;
+    let store = FeedbackStore::open(&proj.db_path()).map_err(|e| e.to_string())?;
+    let count = store
+        .empty_trash(&proj.feedback_dir())
+        .map_err(|e| e.to_string())?;
+    let _ = write_queue_markdown(&store, &proj.name, &proj.queue_md_path());
+    Ok(count)
+}
+
 #[tauri::command]
 fn open_local_path(app: AppHandle, path: String) -> Result<(), String> {
     app.opener()
@@ -522,6 +629,10 @@ pub fn run_tray_app() -> anyhow::Result<()> {
             refresh_chats,
             add_project,
             inspect_project_folder,
+            trash_ticket,
+            restore_ticket,
+            purge_ticket,
+            empty_trash,
             open_local_path,
             set_autostart,
             pick_folder,

@@ -42,6 +42,7 @@ export interface ProjectCardDto {
   in_progress_count: number;
   chat: ChatDto | null;
   tickets: TicketDto[];
+  trashed_tickets: TicketDto[];
 }
 
 export interface DashboardDto {
