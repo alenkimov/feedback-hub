@@ -71,7 +71,7 @@ pub fn write_queue_markdown(
             let excerpt = if flat_raw.is_empty() {
                 "—".to_string()
             } else {
-                truncate_chars(&flat_raw, 180)
+                truncate_chars(&flat_raw, 1500)
             };
             lines.push(format!("  - *Текст:* {excerpt}"));
 

@@ -188,8 +188,25 @@ pub fn normalize_ticket_id(raw: &str, default_prefix: &str) -> String {
     }
 }
 
+/// Word-safe truncation: never cuts a word in half; appends `…` when trimmed.
 pub fn truncate_chars(text: &str, max_chars: usize) -> String {
-    text.chars().take(max_chars).collect()
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    if max_chars <= 1 {
+        return trimmed.chars().take(max_chars).collect();
+    }
+    let slice: String = trimmed.chars().take(max_chars - 1).collect();
+    if let Some(pos) = slice.rfind(char::is_whitespace) {
+        let candidate = slice[..pos].trim_end_matches(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | ';' | ':' | '-' | '—')
+        });
+        if !candidate.is_empty() {
+            return format!("{candidate}…");
+        }
+    }
+    format!("{}…", slice.trim_end())
 }
 
 fn row_to_ticket(row: &Row<'_>) -> rusqlite::Result<TicketRow> {
@@ -638,8 +655,8 @@ impl FeedbackStore {
 
     pub fn apply_triage_result(&self, result: &TriageResult) -> Result<Option<TicketRow>> {
         let now = iso_now();
-        let clean_title = truncate_chars(&scrub_sensitive(result.title.trim()), 80);
-        let clean_summary = truncate_chars(&scrub_sensitive(result.summary_ru.trim()), 280);
+        let clean_title = truncate_chars(&scrub_sensitive(result.title.trim()), 120);
+        let clean_summary = truncate_chars(&scrub_sensitive(result.summary_ru.trim()), 1000);
         let clean_media = scrub_sensitive(result.media_notes_ru.trim());
         let clean_dup = result
             .duplicate_of
@@ -755,5 +772,9 @@ mod tests {
         assert!(md.contains("**F-028**"));
         assert!(md.contains("**HM-029**"));
         assert!(md.contains("Иван (@ivan_dev, id: 41829301)"));
+        assert_eq!(
+            truncate_chars("убрать кнопку и переработать сортировку", 22),
+            "убрать кнопку и…"
+        );
     }
 }
