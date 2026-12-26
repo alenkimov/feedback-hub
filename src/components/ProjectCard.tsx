@@ -104,7 +104,7 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
           <h2 className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
             {project.name}
           </h2>
-          <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)] tabular">
+          <span className="shrink-0 font-mono text-[12px] text-[var(--text-muted)] tabular">
             #{project.prefix}
           </span>
         </div>
@@ -122,7 +122,7 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
             aria-label={`Открыть QUEUE.md проекта ${project.name}`}
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
           >
-            <FileText size={14} />
+            <FileText size={14} strokeWidth={1.75} />
           </button>
           <button
             type="button"
@@ -131,7 +131,7 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
             aria-label={`Открыть папку проекта ${project.name}`}
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
           >
-            <FolderOpen size={14} />
+            <FolderOpen size={14} strokeWidth={1.75} />
           </button>
         </div>
       </div>
@@ -168,12 +168,17 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] tabular">
-                <Users size={12} className="text-[var(--text-muted)]" />
+                <Users
+                  size={12}
+                  strokeWidth={1.75}
+                  className="text-[var(--text-muted)]"
+                />
                 <span>
                   {project.chat.known_count} из {project.chat.member_count}
                 </span>
                 <ChevronRight
                   size={12}
+                  strokeWidth={1.75}
                   className="roster-chevron text-[var(--text-muted)]"
                 />
               </div>
@@ -257,7 +262,11 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
               aria-label="Скопировать команду /bind"
               className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
             >
-              {copiedBind ? <Check size={12} /> : <Copy size={12} />}
+              {copiedBind ? (
+                <Check size={12} strokeWidth={1.75} />
+              ) : (
+                <Copy size={12} strokeWidth={1.75} />
+              )}
               {copiedBind ? "Скопировано" : "Копия"}
             </button>
           </div>
@@ -282,9 +291,9 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
             Открытых багов и идей пока нет.
           </p>
         ) : (
-          <ul className="divide-y divide-[var(--border-default)] rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]">
+          <ul className="divide-y divide-[var(--border-default)] border-t border-[var(--border-default)]">
             {visibleTickets.map((t) => (
-              <li key={t.id} className="px-2.5 py-2">
+              <li key={t.id} className="py-2">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span className="shrink-0 text-[12px] font-semibold text-[var(--text-primary)] tabular">
@@ -309,7 +318,7 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
                         title={`Файлов во вложении: ${t.attachment_count}`}
                         className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)] tabular"
                       >
-                        <Paperclip size={11} />
+                        <Paperclip size={11} strokeWidth={1.75} />
                         {t.attachment_count}
                       </span>
                     )}
@@ -321,7 +330,7 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
                       aria-label={`Переместить тикет #${t.id} в корзину`}
                       className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger)] disabled:opacity-40"
                     >
-                      <Trash2 size={12} />
+                      <Trash2 size={12} strokeWidth={1.75} />
                     </button>
                   </div>
                 </div>

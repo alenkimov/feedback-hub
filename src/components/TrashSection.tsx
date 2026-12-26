@@ -56,9 +56,14 @@ export function TrashSection({ slug, items, onChanged }: TrashSectionProps) {
           <span className="flex items-center gap-1.5">
             <ChevronRight
               size={13}
+              strokeWidth={1.75}
               className="roster-chevron text-[var(--text-muted)]"
             />
-            <Trash2 size={12} className="text-[var(--text-muted)]" />
+            <Trash2
+              size={12}
+              strokeWidth={1.75}
+              className="text-[var(--text-muted)]"
+            />
             <span>Корзина</span>
           </span>
           <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] tabular">
@@ -100,11 +105,11 @@ export function TrashSection({ slug, items, onChanged }: TrashSectionProps) {
             )}
           </div>
 
-          <ul className="divide-y divide-[var(--border-default)] rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]">
+          <ul className="divide-y divide-[var(--border-default)] border-t border-[var(--border-default)]">
             {items.map((t) => (
               <li
                 key={t.id}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+                className="flex items-center justify-between gap-2 py-1.5"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
@@ -127,7 +132,7 @@ export function TrashSection({ slug, items, onChanged }: TrashSectionProps) {
                     aria-label={`Восстановить тикет #${t.id}`}
                     className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--status-ok)] disabled:opacity-40"
                   >
-                    <RotateCcw size={12} />
+                    <RotateCcw size={12} strokeWidth={1.75} />
                   </button>
                   <button
                     type="button"
@@ -137,7 +142,7 @@ export function TrashSection({ slug, items, onChanged }: TrashSectionProps) {
                     aria-label={`Удалить тикет #${t.id} навсегда`}
                     className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger)] disabled:opacity-40"
                   >
-                    <X size={13} />
+                    <X size={13} strokeWidth={1.75} />
                   </button>
                 </div>
               </li>

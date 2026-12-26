@@ -1,10 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, Check, Copy, KeyRound, Plus, RefreshCw } from "lucide-react";
+import { Check, Copy, Download, KeyRound, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import telegramBrandIcon from "./assets/brand-icons/telegram.svg";
 import { AddProjectDialog } from "./components/AddProjectDialog";
+import { ErrorBanner } from "./components/ErrorBanner";
 import { ProjectCard } from "./components/ProjectCard";
-import { formatSyncTime, telegramStateLabel } from "./format";
-import type { DashboardDto } from "./types";
+import {
+  recordAutoUpdateCheckNow,
+  shouldRunAutoUpdateCheck,
+  shouldShowAutoUpdateDialog,
+  UpdateDialog,
+} from "./components/UpdateDialog";
+import { telegramStateLabel } from "./format";
+import type { DashboardDto, UpdateCheckResultDto } from "./types";
 
 function telegramDotClass(state: string): string {
   if (state === "connected") return "bg-[var(--status-ok)]";
@@ -20,16 +28,12 @@ export function App() {
   const [addOpen, setAddOpen] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [copiedClaim, setCopiedClaim] = useState(false);
+  const [copiedVersion, setCopiedVersion] = useState(false);
 
-  async function copyClaimCommand(code: string) {
-    try {
-      await navigator.clipboard.writeText(`/claim ${code}`);
-      setCopiedClaim(true);
-      window.setTimeout(() => setCopiedClaim(false), 1600);
-    } catch {
-      // Clipboard fallback ignored
-    }
-  }
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResultDto | null>(null);
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [upToDateFlash, setUpToDateFlash] = useState(false);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -49,6 +53,65 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [loadDashboard]);
 
+  // UPD-04 + UPD-07: automatic update check once on launch (throttled >= 6h, silent on offline).
+  useEffect(() => {
+    if (!shouldRunAutoUpdateCheck()) return;
+    recordAutoUpdateCheckNow();
+    void invoke<UpdateCheckResultDto>("check_updates")
+      .then((res) => {
+        if (res.available) {
+          setUpdateInfo(res);
+          if (shouldShowAutoUpdateDialog(res)) {
+            setUpdateOpen(true);
+          }
+        }
+      })
+      .catch(() => {
+        // UPD-07: never surface network errors on automatic background update checks.
+      });
+  }, []);
+
+  async function copyClaimCommand(code: string) {
+    try {
+      await navigator.clipboard.writeText(`/claim ${code}`);
+      setCopiedClaim(true);
+      window.setTimeout(() => setCopiedClaim(false), 1500);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  }
+
+  async function copyVersionStamp() {
+    const ver = data?.version_info;
+    if (!ver) return;
+    try {
+      await navigator.clipboard.writeText(
+        `Feedback Hub v${ver.version} (${ver.git_sha}) · Windows`,
+      );
+      setCopiedVersion(true);
+      window.setTimeout(() => setCopiedVersion(false), 1500);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  }
+
+  // UPD-04: manual check always ignores skipped_version & snooze_until.
+  async function handleManualUpdateCheck() {
+    setCheckingUpdate(true);
+    try {
+      const res = await invoke<UpdateCheckResultDto>("check_updates");
+      if (res.available && res.latest_version) {
+        setUpdateInfo(res);
+        setUpdateOpen(true);
+      } else {
+        setUpToDateFlash(true);
+        window.setTimeout(() => setUpToDateFlash(false), 1500);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
   async function handleRefresh() {
     setRefreshing(true);
     try {
@@ -62,32 +125,41 @@ export function App() {
     }
   }
 
+  const versionInfo = data?.version_info;
+
   return (
     <div className="tray-shell">
-      {/* Top Status Strip (48px) */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5">
+      {/* Top Status Strip (48px, single-row flex-nowrap) */}
+      <header className="flex h-12 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5">
         <div className="flex min-w-0 items-center gap-2">
-          <span
-            title={`Telegram: ${telegramStateLabel(data?.telegram_state ?? "starting")}`}
-            className={`h-2 w-2 shrink-0 rounded-full ${telegramDotClass(data?.telegram_state ?? "starting")}`}
-          />
+          <div className="relative shrink-0">
+            <img
+              src={telegramBrandIcon}
+              alt="Telegram"
+              className="h-4 w-4 rounded-[4.5px]"
+            />
+            <span
+              title={`Telegram: ${telegramStateLabel(data?.telegram_state ?? "starting")}`}
+              className={`absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-1 ring-[var(--bg-surface)] ${telegramDotClass(data?.telegram_state ?? "starting")}`}
+            />
+          </div>
           <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
             {data?.bot_username ? `@${data.bot_username}` : "Feedback Hub"}
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {/* Helium Bridge live pill */}
+        <div className="flex shrink-0 items-center gap-2">
+          {/* Helium Bridge inline status indicator */}
           <span
             title={
               data?.bridge_alive
                 ? "Antigravity Sidecar подключён и разбирает тикеты на Helium"
                 : "Откройте Antigravity IDE, чтобы запустить авторазбор Helium"
             }
-            className={`flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+            className={`flex items-center gap-1.5 text-[11px] font-medium ${
               data?.bridge_alive
-                ? "bg-[var(--status-ok-soft)] text-[var(--status-ok)]"
-                : "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
+                ? "text-[var(--status-ok)]"
+                : "text-[var(--status-warn)]"
             }`}
           >
             <span
@@ -103,9 +175,9 @@ export function App() {
           {/* Daily Helium quota */}
           <span
             title="Дневной лимит авторазборов Helium"
-            className="rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] tabular"
+            className="text-[11px] font-medium text-[var(--text-secondary)] tabular"
           >
-            {data ? `${data.daily_triage_count} / ${data.daily_triage_limit}` : "—"}
+            {data ? `${data.daily_triage_count}/${data.daily_triage_limit}` : "—"}
           </span>
 
           <button
@@ -116,7 +188,11 @@ export function App() {
             aria-label="Обновить чаты и участников"
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
-            <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />
+            <RefreshCw
+              size={14}
+              strokeWidth={1.75}
+              className={refreshing ? "animate-spin" : ""}
+            />
           </button>
 
           <button
@@ -126,16 +202,20 @@ export function App() {
             aria-label="Добавить проект"
             className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[oklch(0.145_0.004_260)]"
           >
-            <Plus size={15} />
+            <Plus size={15} strokeWidth={1.75} />
           </button>
         </div>
       </header>
 
-      {/* One-time Owner Claim Banner (shown only until owner claims bot via /claim <code>) */}
+      {/* One-time Owner Claim Banner (auto-vanishes once claimed, DS-18) */}
       {data?.claim_code && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--accent-soft)] px-3.5 py-2 text-[12px] text-[var(--text-primary)]">
           <div className="flex min-w-0 items-center gap-2">
-            <KeyRound size={14} className="shrink-0 text-[var(--accent)]" />
+            <KeyRound
+              size={14}
+              strokeWidth={1.75}
+              className="shrink-0 text-[var(--accent)]"
+            />
             <span className="truncate">
               Назначьте владельца: отправьте боту{" "}
               <code className="font-semibold text-[var(--accent)] tabular">
@@ -148,18 +228,22 @@ export function App() {
             onClick={() => copyClaimCommand(data.claim_code ?? "")}
             className="flex h-6 shrink-0 items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)]"
           >
-            {copiedClaim ? <Check size={11} /> : <Copy size={11} />}
+            {copiedClaim ? (
+              <Check size={11} strokeWidth={1.75} />
+            ) : (
+              <Copy size={11} strokeWidth={1.75} />
+            )}
             {copiedClaim ? "Готово" : "Копия"}
           </button>
         </div>
       )}
 
-      {/* Degraded / Error Banner */}
+      {/* Unified Error Banner (DS-17.4) */}
       {(data?.last_error || loadError) && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-default)] bg-[var(--status-danger-soft)] px-3.5 py-2 text-[12px] text-[var(--status-danger)]">
-          <AlertTriangle size={14} className="shrink-0" />
-          <span className="truncate">{data?.last_error ?? loadError}</span>
-        </div>
+        <ErrorBanner
+          message={data?.last_error ?? loadError ?? ""}
+          onRetry={() => void handleRefresh()}
+        />
       )}
 
       {/* Main Scrollable Project List */}
@@ -169,9 +253,9 @@ export function App() {
             <p className="text-[14px] font-semibold text-[var(--text-primary)]">
               Проекты ещё не подключены
             </p>
-            <p className="mt-1.5 text-[12px] text-[var(--text-secondary)]">
+            <p className="mt-1.5 text-[13px] text-[var(--text-secondary)]">
               Добавьте папку проекта, затем отправьте{" "}
-              <code className="rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[11px] text-[var(--accent)]">
+              <code className="rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[12px] text-[var(--accent)]">
                 /bind &lt;slug&gt;
               </code>{" "}
               в нужном Telegram-чате.
@@ -181,7 +265,7 @@ export function App() {
               onClick={() => setAddOpen(true)}
               className="mt-4 flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-[12px] font-semibold text-[oklch(0.145_0.004_260)]"
             >
-              <Plus size={14} />
+              <Plus size={14} strokeWidth={1.75} />
               Подключить проект
             </button>
           </div>
@@ -198,20 +282,78 @@ export function App() {
         )}
       </main>
 
-      {/* Compact Footer Strip */}
+      {/* Quiet Footer: VER-06 version stamp + UPD-04 update check */}
       <footer className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-[11px] text-[var(--text-muted)]">
-        <span>
-          Telegram: {telegramStateLabel(data?.telegram_state ?? "starting")}
-        </span>
-        <span className="tabular">
-          Синхронизация: {formatSyncTime(data?.last_sync_at ?? null)}
-        </span>
+        <button
+          type="button"
+          onClick={() => void copyVersionStamp()}
+          title={
+            versionInfo
+              ? `Сборка ${versionInfo.git_sha} · ${versionInfo.built_at} (нажмите, чтобы скопировать)`
+              : "Версия приложения"
+          }
+          className="flex items-center gap-1 rounded px-1 py-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-secondary)] tabular"
+        >
+          {copiedVersion ? (
+            <>
+              <Check
+                size={11}
+                strokeWidth={1.75}
+                className="text-[var(--status-ok)]"
+              />
+              <span className="text-[var(--status-ok)]">Скопировано</span>
+            </>
+          ) : (
+            <span>{versionInfo ? `v${versionInfo.version}` : "—"}</span>
+          )}
+        </button>
+
+        {updateInfo?.available && updateInfo.latest_version ? (
+          <button
+            type="button"
+            onClick={() => setUpdateOpen(true)}
+            className="flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] tabular"
+          >
+            <Download size={11} strokeWidth={1.75} />
+            Обновление {updateInfo.latest_version}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={checkingUpdate}
+            onClick={() => void handleManualUpdateCheck()}
+            className="flex items-center gap-1 rounded px-1 py-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-secondary)] disabled:opacity-50"
+          >
+            {upToDateFlash ? (
+              <>
+                <Check
+                  size={11}
+                  strokeWidth={1.75}
+                  className="text-[var(--status-ok)]"
+                />
+                <span className="text-[var(--status-ok)]">
+                  Последняя версия
+                </span>
+              </>
+            ) : checkingUpdate ? (
+              "Проверяю…"
+            ) : (
+              "Проверить обновления"
+            )}
+          </button>
+        )}
       </footer>
 
       <AddProjectDialog
         open={addOpen}
         onClose={() => setAddOpen(false)}
         onCreated={loadDashboard}
+      />
+
+      <UpdateDialog
+        open={updateOpen}
+        update={updateInfo}
+        onClose={() => setUpdateOpen(false)}
       />
     </div>
   );

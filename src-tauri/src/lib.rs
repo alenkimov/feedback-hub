@@ -9,19 +9,28 @@ pub mod roster;
 pub mod store;
 pub mod telegram;
 pub mod trash;
+pub mod updater;
 
 use crate::cli::register_project;
-use crate::config::{load_hub_config, load_projects, read_bridge_heartbeat, resolve_hub_root};
+use crate::config::{
+    load_hub_config, load_projects, read_bridge_heartbeat, resolve_hub_root,
+    suggest_project_from_folder, ProjectSuggestion,
+};
 use crate::poller::{
     run_poller_loop, PollerCommand, RuntimeStatus, REACTION_ACCEPT, REACTION_TRASHED,
 };
 use crate::roster::{load_avatar_data_uri, HubStateStore};
 use crate::store::{write_queue_markdown, FeedbackStore, TicketRow, OPEN_STATUSES};
 use crate::telegram::TelegramClient;
+use crate::updater::{
+    build_health_info, check_for_updates, current_version_info, download_verified_installer,
+    HealthInfo, UpdateCheckResult, VersionInfo,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -39,6 +48,7 @@ pub struct AppState {
     pub runtime_status: Arc<RwLock<RuntimeStatus>>,
     pub poller_tx: mpsc::Sender<PollerCommand>,
     pub suppress_blur: Arc<AtomicBool>,
+    pub started_at: Instant,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,15 +114,8 @@ pub struct DashboardDto {
     pub autostart_enabled: bool,
     pub owner_locked: bool,
     pub claim_code: Option<String>,
+    pub version_info: VersionInfo,
     pub projects: Vec<ProjectCardDto>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ProjectSuggestionDto {
-    pub name: String,
-    pub slug: String,
-    pub prefix: String,
-    pub backlog_rel_path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -287,8 +290,50 @@ fn get_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<Dashboard
         autostart_enabled,
         owner_locked: owner_id.is_some(),
         claim_code,
+        version_info: current_version_info(),
         projects: cards,
     })
+}
+
+#[tauri::command]
+fn get_version_info() -> VersionInfo {
+    current_version_info()
+}
+
+#[tauri::command]
+fn get_health_info(state: State<'_, AppState>) -> HealthInfo {
+    let cfg = load_hub_config(&state.hub_root);
+    let runtime = state.runtime_status.read().ok().map(|s| s.clone());
+    build_health_info(&cfg, runtime.as_ref(), state.started_at.elapsed().as_secs())
+}
+
+#[tauri::command]
+async fn check_updates(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+    let cfg = load_hub_config(&state.hub_root);
+    Ok(check_for_updates(&cfg).await)
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    sha256: Option<String>,
+) -> Result<String, String> {
+    if let Some(expected_hash) = sha256.filter(|h| !h.trim().is_empty()) {
+        let cfg = load_hub_config(&state.hub_root);
+        let installer_path = download_verified_installer(&cfg, &url, &expected_hash)
+            .await
+            .map_err(|e| e.to_string())?;
+        app.opener()
+            .open_path(installer_path.to_string_lossy().to_string(), None::<&str>)
+            .map_err(|e| e.to_string())?;
+        return Ok("installer_launched".to_string());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    Ok("opened_release_page".to_string())
 }
 
 #[tauri::command]
@@ -322,83 +367,8 @@ async fn add_project(
 }
 
 #[tauri::command]
-fn inspect_project_folder(path: String) -> ProjectSuggestionDto {
-    let dir = PathBuf::from(path.trim());
-    let base = dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("project");
-
-    let slug: String = base
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string();
-    let slug = if slug.is_empty() {
-        "project".to_string()
-    } else {
-        slug
-    };
-
-    let words: Vec<String> = base
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect();
-    let mut prefix = String::new();
-    if words.len() >= 2 {
-        for w in words.iter().take(4) {
-            if let Some(ch) = w.chars().next() {
-                prefix.push(ch.to_ascii_uppercase());
-            }
-        }
-    } else if let Some(single) = words.first() {
-        let uppers: String = single.chars().filter(|c| c.is_ascii_uppercase()).collect();
-        if uppers.len() >= 2 && uppers.len() <= 4 {
-            prefix = uppers;
-        } else {
-            prefix = single
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .take(3)
-                .collect::<String>()
-                .to_uppercase();
-        }
-    }
-    if prefix.is_empty() {
-        prefix = "PRJ".to_string();
-    }
-
-    let backlog_candidates = [
-        "docs/BACKLOG.md",
-        "BACKLOG.md",
-        "docs/ROADMAP.md",
-        "ROADMAP.md",
-        "TODO.md",
-    ];
-    let backlog_rel_path = backlog_candidates
-        .iter()
-        .find(|rel| dir.join(rel).is_file())
-        .copied()
-        .unwrap_or("docs/BACKLOG.md")
-        .to_string();
-
-    ProjectSuggestionDto {
-        name: base.to_string(),
-        slug,
-        prefix,
-        backlog_rel_path,
-    }
+fn inspect_project_folder(path: String) -> ProjectSuggestion {
+    suggest_project_from_folder(&path)
 }
 
 fn spawn_ticket_reaction(hub_root: PathBuf, chat_id: i64, message_id: i64, emoji: &'static str) {
@@ -623,9 +593,14 @@ pub fn run_tray_app() -> anyhow::Result<()> {
             runtime_status,
             poller_tx,
             suppress_blur,
+            started_at: Instant::now(),
         })
         .invoke_handler(tauri::generate_handler![
             get_dashboard,
+            get_version_info,
+            get_health_info,
+            check_updates,
+            install_update,
             refresh_chats,
             add_project,
             inspect_project_folder,

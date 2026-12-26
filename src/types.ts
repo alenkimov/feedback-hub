@@ -45,6 +45,30 @@ export interface ProjectCardDto {
   trashed_tickets: TicketDto[];
 }
 
+export interface VersionInfoDto {
+  app: string;
+  version: string;
+  git_sha: string;
+  built_at: string;
+  contract_version: number;
+  modules: Record<string, string>;
+}
+
+export interface UpdateCheckResultDto {
+  current_version: string;
+  available: boolean;
+  offline: boolean;
+  latest_version: string | null;
+  urgency: "silent" | "normal" | "critical" | string;
+  title_ru: string | null;
+  release_notes_ru: string[];
+  technical_notes: string | null;
+  download_url: string | null;
+  sha256: string | null;
+  size_bytes: number | null;
+  published_at: string | null;
+}
+
 export interface DashboardDto {
   bot_username: string | null;
   telegram_state: string;
@@ -56,6 +80,7 @@ export interface DashboardDto {
   autostart_enabled: boolean;
   owner_locked: boolean;
   claim_code: string | null;
+  version_info: VersionInfoDto;
   projects: ProjectCardDto[];
 }
 

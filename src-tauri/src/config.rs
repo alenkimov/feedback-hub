@@ -103,6 +103,7 @@ pub struct HubConfig {
     pub ring_ttl_s: u64,
     pub daily_triage_limit: u32,
     pub agentapi_bin: Option<PathBuf>,
+    pub releases_url: Option<String>,
 }
 
 impl HubConfig {
@@ -341,6 +342,15 @@ pub fn load_hub_config(hub_root: &Path) -> HubConfig {
         discover_language_server_exe()
     };
 
+    let releases_url = {
+        let raw = get("FEEDBACK_RELEASES_URL");
+        if raw.is_empty() {
+            None
+        } else {
+            Some(raw)
+        }
+    };
+
     HubConfig {
         hub_root: hub_root.to_path_buf(),
         bot_token,
@@ -350,6 +360,7 @@ pub fn load_hub_config(hub_root: &Path) -> HubConfig {
         ring_ttl_s,
         daily_triage_limit,
         agentapi_bin,
+        releases_url,
     }
 }
 
@@ -602,6 +613,94 @@ pub fn validate_prefix(prefix: &str) -> Result<String> {
         anyhow::bail!("Некорректный префикс тикетов (1–8 символов A-Z / 0-9)");
     }
     Ok(cleaned)
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectSuggestion {
+    pub name: String,
+    pub slug: String,
+    pub prefix: String,
+    pub backlog_rel_path: String,
+}
+
+/// Auto-detect clean name, slug, 2–4 letter prefix, and backlog path from a picked folder.
+pub fn suggest_project_from_folder(path: &str) -> ProjectSuggestion {
+    let dir = PathBuf::from(path.trim());
+    let base = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("project");
+
+    let slug: String = base
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let slug = if slug.is_empty() {
+        "project".to_string()
+    } else {
+        slug
+    };
+
+    let words: Vec<String> = base
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    let mut prefix = String::new();
+    if words.len() >= 2 {
+        for w in words.iter().take(4) {
+            if let Some(ch) = w.chars().next() {
+                prefix.push(ch.to_ascii_uppercase());
+            }
+        }
+    } else if let Some(single) = words.first() {
+        let uppers: String = single.chars().filter(|c| c.is_ascii_uppercase()).collect();
+        if uppers.len() >= 2 && uppers.len() <= 4 {
+            prefix = uppers;
+        } else {
+            prefix = single
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(3)
+                .collect::<String>()
+                .to_uppercase();
+        }
+    }
+    if prefix.is_empty() {
+        prefix = "PRJ".to_string();
+    }
+
+    let backlog_candidates = [
+        "docs/BACKLOG.md",
+        "BACKLOG.md",
+        "docs/ROADMAP.md",
+        "ROADMAP.md",
+        "TODO.md",
+    ];
+    let backlog_rel_path = backlog_candidates
+        .iter()
+        .find(|rel| dir.join(rel).is_file())
+        .copied()
+        .unwrap_or("docs/BACKLOG.md")
+        .to_string();
+
+    ProjectSuggestion {
+        name: base.to_string(),
+        slug,
+        prefix,
+        backlog_rel_path,
+    }
 }
 
 #[cfg(test)]

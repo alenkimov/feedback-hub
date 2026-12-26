@@ -1,6 +1,6 @@
 [package]
 name = "feedback-hub"
-version = "0.1.0"
+version = "2026.12.1"
 description = "Multi-project Telegram feedback router & Helium multimodal triage tray daemon"
 authors = ["feedback-hub contributors"]
 license = "MIT"

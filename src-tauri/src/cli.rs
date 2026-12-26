@@ -9,6 +9,7 @@ use crate::poller::{
 };
 use crate::store::{write_queue_markdown, FeedbackStore, TicketRow, OPEN_STATUSES};
 use crate::telegram::TelegramClient;
+use crate::updater::{build_health_info, current_version_info};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
@@ -86,6 +87,16 @@ pub enum Commands {
     },
     /// Установить глобальный навык feedback-inbox и синхронизировать sidecar.json
     InstallSkill,
+    /// Показать единую информацию о версии (VER-05)
+    Version {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Проверить здоровье локального сервиса и баз данных (API-01)
+    Health {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -195,6 +206,25 @@ pub fn run_cli_command(cmd: Commands) -> Result<()> {
             let (skill_dst, sidecar_path) = install_global_skill(&hub_root)?;
             println!("Установлен навык: {}", skill_dst.display());
             println!("Синхронизирован sidecar: {}", sidecar_path.display());
+            Ok(())
+        }
+        Commands::Version { json: as_json } => {
+            let info = current_version_info();
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&info)?);
+            } else {
+                println!("{} v{} ({})", info.app, info.version, info.git_sha);
+            }
+            Ok(())
+        }
+        Commands::Health { json: as_json } => {
+            let cfg = load_hub_config(&hub_root);
+            let health = build_health_info(&cfg, None, 0);
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&health)?);
+            } else {
+                println!("{} [{}] v{}", health.service, health.status, health.version);
+            }
             Ok(())
         }
     }

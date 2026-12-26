@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, FolderOpen, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AddProjectRequest, ProjectSuggestionDto } from "../types";
+import { InlineCardError } from "./ErrorBanner";
 
 interface AddProjectDialogProps {
   open: boolean;
@@ -131,7 +132,7 @@ export function AddProjectDialog({
           aria-label="Закрыть окно"
           className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
         >
-          <X size={15} />
+          <X size={15} strokeWidth={1.75} />
         </button>
       </div>
 
@@ -155,7 +156,7 @@ export function AddProjectDialog({
               onClick={handlePickFolder}
               className="flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
             >
-              <FolderOpen size={14} />
+              <FolderOpen size={14} strokeWidth={1.75} />
               Выбрать
             </button>
           </div>
@@ -182,7 +183,11 @@ export function AddProjectDialog({
 
         <details className="roster-details rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-2">
           <summary className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
-            <ChevronRight size={13} className="roster-chevron text-[var(--text-muted)]" />
+            <ChevronRight
+              size={13}
+              strokeWidth={1.75}
+              className="roster-chevron text-[var(--text-muted)]"
+            />
             Дополнительные настройки
           </summary>
 
@@ -265,11 +270,7 @@ export function AddProjectDialog({
           </div>
         </details>
 
-        {error && (
-          <p className="rounded-md border border-[var(--status-danger)] bg-[var(--status-danger-soft)] px-2.5 py-2 text-[12px] text-[var(--status-danger)]">
-            {error}
-          </p>
-        )}
+        {error && <InlineCardError message={error} />}
 
         <div className="flex items-center justify-end gap-2 border-t border-[var(--border-default)] pt-3">
           <button

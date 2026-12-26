@@ -1,12 +1,13 @@
 {
   "name": "feedback-hub",
   "private": true,
-  "version": "0.1.0",
+  "version": "2026.12.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check:ui": "node scripts/check-ui-standards.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",
