@@ -4,8 +4,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-echo "==> [1/5] VERSION sync, port 1422, DS-22 UI blacklist, SLOC cap"
+echo "==> [1/5] VERSION sync, port 1422, DS-22 UI blacklist, R-047 SLOC ratchet"
 npm run check:ui
+node scripts/check-sloc.mjs --root . --include src --include src-tauri/src --baseline scripts/sloc-baseline.json --quiet-warnings
 
 echo "==> [2/5] TypeScript strict check & Vite production bundle"
 npm run build

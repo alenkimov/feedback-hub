@@ -126,25 +126,12 @@ for (const file of walk(path.join(ROOT, "src"), [".ts", ".tsx", ".css"])) {
   const content = fs.readFileSync(file, "utf8");
   const lines = content.split(/\r?\n/);
 
-  if (lines.length > 800) {
-    fail("VG-02", `${rel} has ${lines.length} lines (limit <= 800)`);
-  }
-
   for (const rule of uiRules) {
     lines.forEach((line, idx) => {
       if (rule.rx.test(line)) {
         fail(rule.code, `${rel}:${idx + 1} — ${rule.msg}`);
       }
     });
-  }
-}
-
-// 4. VG-02: Rust module line limit (<= 800)
-for (const file of walk(path.join(ROOT, "src-tauri", "src"), [".rs"])) {
-  const rel = path.relative(ROOT, file).replace(/\\/g, "/");
-  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
-  if (lines.length > 800) {
-    fail("VG-02", `${rel} has ${lines.length} lines (limit <= 800)`);
   }
 }
 
@@ -156,4 +143,4 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log("check-ui-standards: PASS (VERSION sync, port 1422, DS-22 blacklist, <= 800 SLOC)");
+console.log("check-ui-standards: PASS (VERSION sync, port 1422, DS-22 blacklist)");

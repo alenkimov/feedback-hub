@@ -1,0 +1,15 @@
+{
+  "limits": {
+    "warn_file": 800,
+    "max_file": 1200,
+    "max_fn": 150
+  },
+  "files_over_max": {},
+  "functions_over_max": {
+    "src-tauri/src/poller.rs::handle_message": 173,
+    "src/App.tsx::App": 304,
+    "src/components/AddProjectDialog.tsx::AddProjectDialog": 263,
+    "src/components/ProjectCard.tsx::ProjectCard": 315,
+    "src/components/UpdateDialog.tsx::UpdateDialog": 175
+  }
+}

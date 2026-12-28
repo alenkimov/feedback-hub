@@ -16,7 +16,7 @@
 ## 2. Engineering Rules (Rust + Tauri v2 + TypeScript)
 
 - **Fix the root cause, never patch symptoms:** Trace callers and fix invariants once. Mark deliberate trade-offs with `// shortcut: <limitation>, <when to revisit>`.
-- **Module & file discipline:** No source file over **`800` lines** across `src-tauri/src/**/*.rs` and `src/**/*.{ts,tsx}` — split cleanly by domain (`config`, `telegram`, `ring`, `store`, `roster`, `bridge`, `tray`, `cli`).
+- **Deep modules & Production SLOC (`R-047`):** Soft target `<= 800`, hard cap `<= 1,200` **production SLOC** per file across `src-tauri/src/**/*.rs` and `src/**/*.{ts,tsx}` (excluding blanks, comments, generated schemas, inline Rust `#[cfg(test)]` blocks, and verified pure `// strict: static-catalog` files), plus `<= 150` prod SLOC per function. Split cleanly by domain (`config`, `telegram`, `ring`, `store`, `roster`, `bridge`, `tray`, `cli`) — never create single-consumer `*_helpers`/`*_part2` shards or evict inline Rust tests (`scripts/check-sloc.mjs`, `scripts/sloc-baseline.json`).
 - **Strict typing & error handling:**
   - Rust: zero `.unwrap()` / `.expect()` on runtime I/O, network, or SQLite paths (use typed `thiserror` / `anyhow` results); zero `#[allow(dead_code)]` or linter suppressions.
   - TypeScript: `strict: true`, zero `any` / `as any` / `@ts-ignore`, zero empty `catch {}`.
