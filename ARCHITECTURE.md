@@ -62,13 +62,14 @@ feedback-hub/
     └── src/
         ├── main.rs           # Dispatches CLI (`clap`) vs Tauri Tray GUI
         ├── lib.rs            # Tauri builder, tray icon, single-instance, IPC commands
-        ├── config.rs         # .env + projects.yaml loader/writer + sidecar.json sync
+        ├── config.rs         # .env + projects.yaml loader/writer + context path resolution + sidecar.json sync
+        ├── context.rs        # Tiered Zero-Bloat Context: FEEDBACK_CONTEXT.md Lorebook parser + Zero-LLM backlog digest
         ├── telegram.rs       # Typed Bot API client via reqwest (never leaks token in errors!)
         ├── ring.rs           # 90s RAM-only MediaRing (<= 64 stubs) + 120s active_albums
-        ├── store.rs          # Per-project rusqlite WAL store + lossless v1->v2 migration + QUEUE.md
+        ├── store.rs          # Per-project rusqlite WAL store + v1->v2->v3 (FTS5 BM25) migrations + QUEUE.md
         ├── roster.rs         # Chat avatar + getChatAdministrators + passive chat_members cache
         ├── poller.rs         # 24/7 getUpdates router (/bind, triggers, >20MB video fallback, result watcher)
-        ├── bridge.rs         # Headless Helium dispatcher (`Semaphore(1)`, daily quota, heartbeat)
+        ├── bridge.rs         # Headless Helium dispatcher (`Semaphore(1)`, daily quota, tiered packet, heartbeat)
         └── cli.rs            # `queue`, `act`, `add-project`, `triage-now`, `install-skill`
 ```
 
@@ -104,15 +105,23 @@ feedback-hub/
 ### 4.2 Per-Project Store (`<project_root>/data/feedback/feedback.db` + `QUEUE.md`)
 Must open existing `HomeMusic/data/feedback/feedback.db` (`28` live tickets `F-001..F-028`!) **without losing a single row**:
 - Keep existing columns (`id`, `chat_id`, `trigger_message_id`, `author_label`, `author_hash`, `kind`, `status`, `raw_text`, `ai_title`, `ai_summary_ru`, `ai_area`, `ai_media_notes_ru`, `ai_duplicate_of`, `triage_attempts`, `triage_inflight`, `created_at`, `updated_at`, `triaged_at`, `resolution_note`) + existing tables `meta`, `ticket_messages`, `attachments`.
-- Run idempotent migration on open (`PRAGMA table_info(tickets)`):
-  - Add `author_tg_id INTEGER` (nullable for legacy v1 rows `F-001..F-028`);
-  - Add `author_username TEXT` (e.g. `"@nick"` or `None`).
+- Run idempotent migrations on open (`PRAGMA table_info(tickets)` + `tickets_fts`):
+  - v1 -> v2: add `author_tg_id INTEGER` (nullable for legacy v1 rows `F-001..F-028`) and `author_username TEXT` (e.g. `"@nick"` or `None`);
+  - v2 -> v3: create `tickets_fts USING fts5(ticket_id UNINDEXED, content, tokenize='unicode61')` and backfill existing non-trashed tickets for BM25 similarity lookup (`find_related_tickets`).
 - **New Ticket IDs:** Use `<PREFIX>-001` (e.g. `HM-029` when continuing `HomeMusic` from `next_seq = 29`, `P2-001` in Project 2), while accepting both `F-001` and `HM-029` in `act` / `queue`!
 - **Full Attribution in `QUEUE.md` & Tray UI (per Operator requirement):**
   - When a ticket is created by replying `/bug` or `/idea` to another friend's untracked message (`parent`), credit **`parent.from` as the author** (unless `parent.from` is a bot, in which case credit `msg.from`) so forwarding/tagging a friend's idea preserves the real author's `@username` and `tg_id`.
   - Format every ticket header in `QUEUE.md` with explicit author identity:
     `- **HM-029** · Идея · Плеер · Автор: Иван (@ivan_dev, id: 41829301) · Плавные переходы между треками`
   - Legacy rows without `author_tg_id` fall back gracefully to `author_label`.
+
+### 4.3 Tiered Zero-Bloat Context (`context.rs` + `bridge.rs`)
+
+Each `packets/<ID>.json` is self-contained for single-ticket Helium triage (eliminating extra `read_file` calls on full `BACKLOG.md`):
+- `project_context` (`<= 1 800` chars): base sections from `docs/FEEDBACK_CONTEXT.md` (or `FEEDBACK_CONTEXT.md` / `llms.txt`), scrubbed via `scrub_sensitive`.
+- `topic_snippets` (`<= 2` items, `<= 600` chars each): mini-Lorebook sections (`## [tag1, tag2]` / `### [tag1, tag2]`) ranked by trigger hits against `ticket.kind` and `ticket.raw_text`.
+- `backlog_digest` (`<= 2 500` chars): Zero-LLM compression of `BACKLOG.md` giving priority (`<= 1 100` chars, or more when normal backlog is short) to graveyard/anti-goal headings (`кладбищ`, `graveyard`, `отклон`, `rejected`, `не делаем`, `anti-goals`).
+- `related_tickets`: up to `6` FTS5/BM25 matches (`match_source: "fts5"`) supplemented with up to `5` recent open tickets (`match_source: "recent"`), falling back to recent open tickets when `raw_text` is empty or yields no FTS5 hits.
 
 ---
 
@@ -163,7 +172,7 @@ Must open existing `HomeMusic/data/feedback/feedback.db` (`28` live tickets `F-0
 - `bridge`: runs headless Antigravity Sidecar loop dispatching `pending_triage` packets to `Helium` (`flash_lite`).
 - `queue [--project <slug> | --cwd <dir>] [--status all|ready|pending_triage|needs_info|in_progress] [--json]`: auto-detects project from `--cwd` (current working directory!) when `--project` is omitted, refreshes `QUEUE.md`, and prints open tickets with full author `@username` + `tg_id`.
 - `act <ticket_id> <in_progress|ask|done|reject> [--project <slug>] [--note TEXT] [--version VER] [--reply]`: finds the project owning `<ticket_id>`, updates SQLite + `QUEUE.md`, and optionally sends a reply to the author's message (without changing Telegram reactions).
-- `add-project <slug> --name NAME --prefix PFX --path DIR [--backlog REL_PATH] [--areas CSV] [--chat-id ID]`: registers project in `projects.yaml`, verifies `.gitignore` contains `data/feedback`, and syncs `sidecar.json` permissions.
+- `add-project <slug> --name NAME --prefix PFX --path DIR [--backlog REL_PATH] [--context REL_PATH] [--areas CSV] [--chat-id ID]`: registers project in `projects.yaml`, verifies `.gitignore` contains `data/feedback`, and syncs `sidecar.json` permissions. Auto-resolves `docs/FEEDBACK_CONTEXT.md`, `FEEDBACK_CONTEXT.md`, or `llms.txt` when `--context` is omitted.
 - `install-skill`: copies `skills/feedback-inbox/SKILL.md` to `~/.agents/skills/feedback-inbox/SKILL.md` and writes `~/.gemini/config/sidecars/feedback-hub-bridge/sidecar.json`.
 
 ---

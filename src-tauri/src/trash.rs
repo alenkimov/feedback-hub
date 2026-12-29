@@ -21,6 +21,7 @@ impl FeedbackStore {
                  WHERE id = ?3",
                 params![existing.status, iso_now(), ticket_id],
             )?;
+            Self::sync_ticket_fts_conn(&conn, ticket_id)?;
         }
         self.get_ticket(ticket_id)
     }
@@ -56,6 +57,7 @@ impl FeedbackStore {
                  WHERE id = ?3",
                 params![target_status, iso_now(), ticket_id],
             )?;
+            Self::sync_ticket_fts_conn(&conn, ticket_id)?;
         }
         self.get_ticket(ticket_id)
     }
@@ -69,6 +71,7 @@ impl FeedbackStore {
                 "DELETE FROM ticket_messages WHERE ticket_id = ?1",
                 [ticket_id],
             )?;
+            conn.execute("DELETE FROM tickets_fts WHERE ticket_id = ?1", [ticket_id])?;
             conn.execute("DELETE FROM tickets WHERE id = ?1", [ticket_id])?
         };
         if deleted > 0 {
@@ -163,9 +166,18 @@ mod tests {
         assert_eq!(restored.status, "pending_triage");
 
         store.trash_ticket(&ticket.id).expect("trash again");
+        assert!(store
+            .find_related_tickets("HM-999", "Секретная разработка", 6, 5)
+            .expect("fts while trashed")
+            .is_empty());
+
         let purged = store.empty_trash(&fb_dir).expect("empty");
         assert_eq!(purged, 1);
         assert!(store.get_ticket(&ticket.id).expect("get").is_none());
+        assert!(store
+            .find_related_tickets("HM-999", "Секретная разработка", 6, 5)
+            .expect("fts after purge")
+            .is_empty());
         assert!(!media_dir.exists());
         assert!(!packets_dir.join(format!("{}.json", ticket.id)).exists());
     }

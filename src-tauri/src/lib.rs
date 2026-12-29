@@ -1,6 +1,7 @@
 pub mod bridge;
 pub mod cli;
 pub mod config;
+pub mod context;
 pub mod poller;
 pub mod poller_io;
 pub mod queue_md;
@@ -122,6 +123,8 @@ pub struct AddProjectRequest {
     pub prefix: String,
     pub root_path: String,
     pub backlog_rel_path: String,
+    #[serde(default)]
+    pub context_rel_path: Option<String>,
     pub areas_csv: String,
     pub chat_id: Option<i64>,
 }
@@ -354,6 +357,7 @@ async fn add_project(
         &req.prefix,
         &PathBuf::from(&req.root_path),
         &req.backlog_rel_path,
+        req.context_rel_path.as_deref(),
         Some(&req.areas_csv),
         req.chat_id,
         true,

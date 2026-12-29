@@ -135,6 +135,8 @@ pub struct ProjectConfig {
     pub root_path: String,
     #[serde(default = "default_backlog_rel")]
     pub backlog_rel_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_rel_path: Option<String>,
     #[serde(default)]
     pub chat_id: Option<i64>,
     #[serde(default = "default_areas")]
@@ -187,6 +189,27 @@ impl ProjectConfig {
         } else {
             self.root_dir().join(rel)
         }
+    }
+
+    pub fn resolve_context_path(&self) -> Option<PathBuf> {
+        if let Some(raw) = self.context_rel_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let rel = Path::new(raw);
+            let candidate = if rel.is_absolute() {
+                rel.to_path_buf()
+            } else {
+                self.root_dir().join(rel)
+            };
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        for rel in ["docs/FEEDBACK_CONTEXT.md", "FEEDBACK_CONTEXT.md", "llms.txt"] {
+            let candidate = self.root_dir().join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
     }
 }
 
@@ -730,6 +753,7 @@ mod tests {
                 prefix: "DM".to_string(),
                 root_path: dir.path().to_string_lossy().to_string(),
                 backlog_rel_path: "docs/BACKLOG.md".to_string(),
+                context_rel_path: None,
                 chat_id: Some(-100123456),
                 areas: default_areas(),
             },
@@ -737,6 +761,17 @@ mod tests {
         save_projects(dir.path(), &file).expect("save");
         let loaded = load_projects(dir.path()).expect("load");
         assert_eq!(loaded.projects["demo"].prefix, "DM");
+        assert_eq!(loaded.projects["demo"].resolve_context_path(), None);
+
+        let llms = dir.path().join("llms.txt");
+        fs::write(&llms, "# Demo").expect("write llms");
+        assert_eq!(loaded.projects["demo"].resolve_context_path(), Some(llms));
+
+        let docs_ctx = dir.path().join("docs").join("FEEDBACK_CONTEXT.md");
+        fs::create_dir_all(docs_ctx.parent().expect("parent")).expect("mkdir");
+        fs::write(&docs_ctx, "# Context").expect("write ctx");
+        assert_eq!(loaded.projects["demo"].resolve_context_path(), Some(docs_ctx));
+
         assert!(ensure_gitignore_has_feedback(dir.path()).expect("gitignore 1"));
         assert!(!ensure_gitignore_has_feedback(dir.path()).expect("gitignore 2"));
     }

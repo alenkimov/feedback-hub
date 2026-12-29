@@ -1,8 +1,9 @@
 use crate::config::scrub_sensitive;
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -88,6 +89,16 @@ pub struct TriageResult {
     pub media_notes_ru: String,
     #[serde(default)]
     pub duplicate_of: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelatedTicket {
+    pub id: String,
+    pub status: String,
+    pub kind: String,
+    pub title: String,
+    pub summary_ru: String,
+    pub match_source: String,
 }
 
 impl TriageResult {
@@ -317,9 +328,66 @@ impl FeedbackStore {
         )?;
 
         Self::migrate_v1_to_v2(&conn)?;
+        Self::migrate_v2_to_v3_fts(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Idempotent v2 -> v3 migration: creates FTS5 index (`unicode61`) and backfills existing DBs.
+    fn migrate_v2_to_v3_fts(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS tickets_fts USING fts5(
+                ticket_id UNINDEXED,
+                content,
+                tokenize='unicode61'
+             );",
+        )?;
+        let fts_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM tickets_fts", [], |row| row.get(0))?;
+        if fts_count == 0 {
+            let mut stmt = conn.prepare("SELECT id FROM tickets WHERE status != 'trashed'")?;
+            let ids: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for id in ids {
+                Self::sync_ticket_fts_conn(conn, &id)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_ticket_fts_conn(conn: &Connection, ticket_id: &str) -> Result<()> {
+        conn.execute("DELETE FROM tickets_fts WHERE ticket_id = ?1", [ticket_id])?;
+        let row: Option<(String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT status, COALESCE(ai_title, ''), COALESCE(ai_summary_ru, ''), raw_text, COALESCE(ai_area, '')
+                 FROM tickets WHERE id = ?1",
+                [ticket_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        if let Some((status, ai_title, ai_summary, raw_text, ai_area)) = row {
+            if status != "trashed" {
+                let parts: Vec<&str> = [
+                    ai_title.trim(),
+                    ai_summary.trim(),
+                    raw_text.trim(),
+                    ai_area.trim(),
+                ]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect();
+                if !parts.is_empty() {
+                    let content = scrub_sensitive(&parts.join("\n"));
+                    conn.execute(
+                        "INSERT INTO tickets_fts(ticket_id, content) VALUES (?1, ?2)",
+                        params![ticket_id, content],
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Idempotent lossless v1 -> v2 migration for existing HomeMusic feedback.db databases.
@@ -410,6 +478,7 @@ impl FeedbackStore {
                     params![input.chat_id, parent_msg_id, ticket_id, parent_body, now],
                 )?;
             }
+            Self::sync_ticket_fts_conn(&conn, &ticket_id)?;
         }
 
         self.get_ticket(&ticket_id)?
@@ -513,6 +582,7 @@ impl FeedbackStore {
                 params![new_text, now, ticket_id],
             )?;
         }
+        Self::sync_ticket_fts_conn(&conn, ticket_id)?;
         Ok(())
     }
 
@@ -684,8 +754,83 @@ impl FeedbackStore {
                     result.ticket_id
                 ],
             )?;
+            Self::sync_ticket_fts_conn(&conn, &result.ticket_id)?;
         }
         self.get_ticket(&result.ticket_id)
+    }
+
+    /// Find similar tickets via FTS5/BM25 (`unicode61`) plus recent open tickets, excluding `exclude_ticket_id`.
+    pub fn find_related_tickets(
+        &self,
+        exclude_ticket_id: &str,
+        query_text: &str,
+        max_similar: usize,
+        max_recent: usize,
+    ) -> Result<Vec<RelatedTicket>> {
+        let conn = self.lock_conn()?;
+        let mut results: Vec<RelatedTicket> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        if max_similar > 0 {
+            if let Some(fts_query) = build_fts_or_query(query_text) {
+                let cutoff = (Utc::now() - Duration::days(60))
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                let mut stmt = conn.prepare(
+                    "SELECT t.*
+                     FROM tickets_fts
+                     JOIN tickets t ON t.id = tickets_fts.ticket_id
+                     WHERE tickets_fts MATCH ?1
+                       AND t.id != ?2
+                       AND t.status != 'trashed'
+                       AND (t.status IN ('ready', 'pending_triage', 'needs_info', 'in_progress') OR t.updated_at >= ?3)
+                     ORDER BY bm25(tickets_fts) ASC
+                     LIMIT ?4",
+                )?;
+                let rows = stmt
+                    .query_map(
+                        params![fts_query, exclude_ticket_id, cutoff, max_similar as i64],
+                        row_to_ticket,
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for row in rows {
+                    if seen.insert(row.id.clone()) {
+                        results.push(row_to_related(row, "fts5"));
+                    }
+                }
+            }
+        }
+
+        let recent_target = if results.is_empty() {
+            max_similar.saturating_add(max_recent)
+        } else {
+            max_recent
+        };
+
+        if recent_target > 0 {
+            let fetch_limit = recent_target.saturating_add(results.len()) as i64;
+            let mut stmt = conn.prepare(
+                "SELECT * FROM tickets
+                 WHERE id != ?1
+                   AND status IN ('ready', 'pending_triage', 'needs_info', 'in_progress')
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt
+                .query_map(params![exclude_ticket_id, fetch_limit], row_to_ticket)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut added_recent = 0usize;
+            for row in rows {
+                if added_recent >= recent_target {
+                    break;
+                }
+                if seen.insert(row.id.clone()) {
+                    results.push(row_to_related(row, "recent"));
+                    added_recent += 1;
+                }
+            }
+        }
+
+        Ok(results)
     }
 
     pub fn apply_action(
@@ -708,6 +853,44 @@ impl FeedbackStore {
 }
 
 pub use crate::queue_md::write_queue_markdown;
+
+fn build_fts_or_query(query_text: &str) -> Option<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut quoted: Vec<String> = Vec::new();
+    for raw_tok in query_text.split(|c: char| !c.is_alphanumeric()) {
+        let tok = raw_tok.to_lowercase();
+        if tok.chars().count() < 3 || !seen.insert(tok.clone()) {
+            continue;
+        }
+        quoted.push(format!("\"{tok}\""));
+        if quoted.len() >= 10 {
+            break;
+        }
+    }
+    if quoted.is_empty() {
+        None
+    } else {
+        Some(quoted.join(" OR "))
+    }
+}
+
+fn row_to_related(row: TicketRow, match_source: &str) -> RelatedTicket {
+    let title = scrub_sensitive(&row.display_title());
+    let summary_ru = row
+        .ai_summary_ru
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(scrub_sensitive)
+        .unwrap_or_else(|| truncate_chars(&scrub_sensitive(&row.raw_text), 120));
+    RelatedTicket {
+        id: row.id,
+        status: row.status,
+        kind: row.kind,
+        title,
+        summary_ru,
+        match_source: match_source.to_string(),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -776,5 +959,23 @@ mod tests {
             truncate_chars("убрать кнопку и переработать сортировку", 22),
             "убрать кнопку и…"
         );
+
+        // Verify v2 -> v3 FTS5 backfill & related search with hostile FTS5 syntax
+        let related = store
+            .find_related_tickets(
+                "HM-999",
+                "OR \"плавные\" * (переходы): треками",
+                6,
+                5,
+            )
+            .expect("fts search");
+        assert!(related.iter().any(|r| r.id == "HM-029" && r.match_source == "fts5"));
+
+        // Empty query (screenshot-only) falls back to recent open tickets
+        let fallback = store
+            .find_related_tickets("HM-999", "   ", 6, 5)
+            .expect("empty query fallback");
+        assert!(fallback.iter().all(|r| r.match_source == "recent"));
+        assert!(fallback.iter().any(|r| r.id == "HM-029"));
     }
 }

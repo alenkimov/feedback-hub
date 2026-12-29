@@ -69,6 +69,8 @@ pub enum Commands {
         #[arg(long, default_value = "docs/BACKLOG.md")]
         backlog: String,
         #[arg(long)]
+        context: Option<String>,
+        #[arg(long)]
         areas: Option<String>,
         #[arg(long)]
         chat_id: Option<i64>,
@@ -168,6 +170,7 @@ pub fn run_cli_command(cmd: Commands) -> Result<()> {
             prefix,
             path,
             backlog,
+            context,
             areas,
             chat_id,
             import_locked_chat,
@@ -178,6 +181,7 @@ pub fn run_cli_command(cmd: Commands) -> Result<()> {
             &prefix,
             &path,
             &backlog,
+            context.as_deref(),
             areas.as_deref(),
             chat_id,
             import_locked_chat,
@@ -412,6 +416,7 @@ pub fn register_project(
     prefix: &str,
     path: &Path,
     backlog: &str,
+    context_rel_path: Option<&str>,
     areas_csv: Option<&str>,
     chat_id: Option<i64>,
     import_locked_chat: bool,
@@ -465,6 +470,16 @@ pub fn register_project(
             .and_then(|p| p.chat_id);
     }
 
+    let resolved_context = context_rel_path
+        .map(|s| s.trim().replace('\\', "/"))
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            projects
+                .projects
+                .get(&clean_slug)
+                .and_then(|p| p.context_rel_path.clone())
+        });
+
     let cfg = ProjectConfig {
         name: clean_name.to_string(),
         prefix: clean_prefix,
@@ -474,6 +489,7 @@ pub fn register_project(
         } else {
             backlog.trim().replace('\\', "/")
         },
+        context_rel_path: resolved_context,
         chat_id: resolved_chat_id,
         areas,
     };
@@ -493,6 +509,7 @@ fn cmd_add_project(
     prefix: &str,
     path: &Path,
     backlog: &str,
+    context: Option<&str>,
     areas_csv: Option<&str>,
     chat_id: Option<i64>,
     import_locked_chat: bool,
@@ -504,6 +521,7 @@ fn cmd_add_project(
         prefix,
         path,
         backlog,
+        context,
         areas_csv,
         chat_id,
         import_locked_chat,
