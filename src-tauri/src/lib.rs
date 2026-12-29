@@ -16,12 +16,9 @@ use crate::config::{
     load_hub_config, load_projects, read_bridge_heartbeat, resolve_hub_root,
     suggest_project_from_folder, ProjectSuggestion,
 };
-use crate::poller::{
-    run_poller_loop, PollerCommand, RuntimeStatus, REACTION_ACCEPT, REACTION_TRASHED,
-};
+use crate::poller::{run_poller_loop, PollerCommand, RuntimeStatus};
 use crate::roster::{load_avatar_data_uri, HubStateStore};
 use crate::store::{write_queue_markdown, FeedbackStore, TicketRow, OPEN_STATUSES};
-use crate::telegram::TelegramClient;
 use crate::updater::{
     build_health_info, check_for_updates, current_version_info, download_verified_installer,
     HealthInfo, UpdateCheckResult, VersionInfo,
@@ -371,17 +368,6 @@ fn inspect_project_folder(path: String) -> ProjectSuggestion {
     suggest_project_from_folder(&path)
 }
 
-fn spawn_ticket_reaction(hub_root: PathBuf, chat_id: i64, message_id: i64, emoji: &'static str) {
-    tauri::async_runtime::spawn(async move {
-        let cfg = load_hub_config(&hub_root);
-        if let Some(token) = cfg.bot_token {
-            if let Ok(client) = TelegramClient::new(token, cfg.proxy_url.as_ref()) {
-                let _ = client.set_message_reaction(chat_id, message_id, emoji).await;
-            }
-        }
-    });
-}
-
 #[tauri::command]
 fn trash_ticket(
     state: State<'_, AppState>,
@@ -394,14 +380,8 @@ fn trash_ticket(
         .get(&slug)
         .ok_or_else(|| format!("Проект '{slug}' не найден"))?;
     let store = FeedbackStore::open(&proj.db_path()).map_err(|e| e.to_string())?;
-    if let Some(updated) = store.trash_ticket(&ticket_id).map_err(|e| e.to_string())? {
+    if store.trash_ticket(&ticket_id).map_err(|e| e.to_string())?.is_some() {
         let _ = write_queue_markdown(&store, &proj.name, &proj.queue_md_path());
-        spawn_ticket_reaction(
-            state.hub_root.clone(),
-            updated.chat_id,
-            updated.trigger_message_id,
-            REACTION_TRASHED,
-        );
     }
     Ok(())
 }
@@ -418,14 +398,8 @@ fn restore_ticket(
         .get(&slug)
         .ok_or_else(|| format!("Проект '{slug}' не найден"))?;
     let store = FeedbackStore::open(&proj.db_path()).map_err(|e| e.to_string())?;
-    if let Some(updated) = store.restore_ticket(&ticket_id).map_err(|e| e.to_string())? {
+    if store.restore_ticket(&ticket_id).map_err(|e| e.to_string())?.is_some() {
         let _ = write_queue_markdown(&store, &proj.name, &proj.queue_md_path());
-        spawn_ticket_reaction(
-            state.hub_root.clone(),
-            updated.chat_id,
-            updated.trigger_message_id,
-            REACTION_ACCEPT,
-        );
     }
     Ok(())
 }

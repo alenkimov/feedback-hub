@@ -21,7 +21,7 @@ flowchart LR
 ### Why Two Cooperating Processes from the Same `.exe`?
 1. **Tray App (`feedback-hub.exe`, launched at Windows login via `tauri-plugin-autostart`):**
    - Keeps the tray icon and Telegram bot online **24/7 even when Antigravity IDE/App is closed**.
-   - Captures 100% of triggered reports, albums, screenshots, `.mp4` videos, chat avatars, and member rosters into SQLite immediately and reacts `👀`.
+   - Captures 100% of triggered reports, albums, screenshots, `.mp4` videos, chat avatars, and member rosters into SQLite immediately and reacts `👀` (no other reactions are set or overwritten later).
    - Watches `<project>/data/feedback/packets/*.result.json` every `2s` and sends `Helium`'s compact 3-line HTML summary reply back to Telegram (so `Helium` never touches `FEEDBACK_BOT_TOKEN`!).
 2. **Helium Bridge (`feedback-hub.exe bridge`, launched by `~/.gemini/config/sidecars/feedback-hub-bridge/sidecar.json`):**
    - Runs inside Antigravity's sidecar environment, automatically inheriting `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, and pre-approved `agent_permissions` (`read_file` / `write_file`).
@@ -139,8 +139,8 @@ Must open existing `HomeMusic/data/feedback/feedback.db` (`28` live tickets `F-0
      - UX: `/ux`, `/ui`, `/дизайн`, `#ux`, `#ui`, `#дизайн`
      - Utility: `/list`, `/help`
    - Album assembly (`90s` RAM `MediaRing` + `120s` `active_albums`), reply-to-untracked-media/album sweep, reply-to-ticket follow-up threading, and `> 20 MB` video preview + hint fallback work identically to the battle-tested `HomeMusic` flow.
-4. **Validated Bot API Reactions (`setMessageReaction`):**
-   - Strictly from Telegram's 73-emoji whitelist: `👀` (accepted), `👨‍💻` (`in_progress`), `🤔` (`ask`), `🎉` (`done`), `🗿` (`reject`).
+4. **Validated Bot API Reaction (`setMessageReaction`):**
+   - Strictly uses a single reaction `👀` (`REACTION_ACCEPT`) from Telegram's 73-emoji whitelist, applied only when accepting a new ticket or follow-up reply (`act` status updates and trash/restore do not set or overwrite message reactions).
 
 ---
 
@@ -162,7 +162,7 @@ Must open existing `HomeMusic/data/feedback/feedback.db` (`28` live tickets `F-0
 - *(no args)* or `tray`: starts the single-instance Windows Tray GUI + 24/7 Telegram Poller.
 - `bridge`: runs headless Antigravity Sidecar loop dispatching `pending_triage` packets to `Helium` (`flash_lite`).
 - `queue [--project <slug> | --cwd <dir>] [--status all|ready|pending_triage|needs_info|in_progress] [--json]`: auto-detects project from `--cwd` (current working directory!) when `--project` is omitted, refreshes `QUEUE.md`, and prints open tickets with full author `@username` + `tg_id`.
-- `act <ticket_id> <in_progress|ask|done|reject> [--project <slug>] [--note TEXT] [--version VER] [--reply]`: finds the project owning `<ticket_id>`, updates SQLite + `QUEUE.md`, sets Telegram reaction (`👨‍💻`/`🤔`/`🎉`/`🗿`), and sends reply to the author's message.
+- `act <ticket_id> <in_progress|ask|done|reject> [--project <slug>] [--note TEXT] [--version VER] [--reply]`: finds the project owning `<ticket_id>`, updates SQLite + `QUEUE.md`, and optionally sends a reply to the author's message (without changing Telegram reactions).
 - `add-project <slug> --name NAME --prefix PFX --path DIR [--backlog REL_PATH] [--areas CSV] [--chat-id ID]`: registers project in `projects.yaml`, verifies `.gitignore` contains `data/feedback`, and syncs `sidecar.json` permissions.
 - `install-skill`: copies `skills/feedback-inbox/SKILL.md` to `~/.agents/skills/feedback-inbox/SKILL.md` and writes `~/.gemini/config/sidecars/feedback-hub-bridge/sidecar.json`.
 

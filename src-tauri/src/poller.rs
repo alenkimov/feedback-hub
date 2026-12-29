@@ -22,12 +22,6 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 pub const REACTION_ACCEPT: &str = "👀";
-pub const REACTION_IN_PROGRESS: &str = "👨‍💻";
-pub const REACTION_NEEDS_INFO: &str = "🤔";
-pub const REACTION_DONE: &str = "🎉";
-pub const REACTION_REJECTED: &str = "🗿";
-// Telegram's 73-emoji setMessageReaction whitelist has no 🗑️ or ❌; 👻 is whitelisted and friendly.
-pub const REACTION_TRASHED: &str = "👻";
 
 const ALLOWED_UPDATES: [&str; 4] = ["message", "edited_message", "my_chat_member", "chat_member"];
 const ROSTER_REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -757,4 +751,14 @@ fn migrate_chat_everywhere(
         save_projects(&cfg.hub_root, &projects)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::REACTION_ACCEPT;
+
+    #[test]
+    fn only_accept_reaction_is_eyes() {
+        assert_eq!(REACTION_ACCEPT, "👀");
+    }
 }

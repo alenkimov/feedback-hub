@@ -4,9 +4,6 @@ use crate::config::{
     load_projects, resolve_hub_root, save_projects, sync_sidecar_json, validate_prefix,
     validate_slug, ProjectConfig, ProjectsFile,
 };
-use crate::poller::{
-    REACTION_DONE, REACTION_IN_PROGRESS, REACTION_NEEDS_INFO, REACTION_REJECTED,
-};
 use crate::store::{write_queue_markdown, FeedbackStore, TicketRow, OPEN_STATUSES};
 use crate::telegram::TelegramClient;
 use crate::updater::{build_health_info, current_version_info};
@@ -47,7 +44,7 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Обновить статус тикета, поставить реакцию в Telegram и при необходимости ответить автору
+    /// Обновить статус тикета и при необходимости ответить автору в Telegram
     Act {
         ticket_id: String,
         action: TicketAction,
@@ -339,11 +336,11 @@ async fn cmd_act(
         found.with_context(|| format!("Тикет {ticket_id} не найден ни в одном проекте"))?
     };
 
-    let (new_status, emoji) = match action {
-        TicketAction::InProgress => ("in_progress", REACTION_IN_PROGRESS),
-        TicketAction::Ask => ("needs_info", REACTION_NEEDS_INFO),
-        TicketAction::Done => ("done", REACTION_DONE),
-        TicketAction::Reject => ("rejected", REACTION_REJECTED),
+    let new_status = match action {
+        TicketAction::InProgress => "in_progress",
+        TicketAction::Ask => "needs_info",
+        TicketAction::Done => "done",
+        TicketAction::Reject => "rejected",
     };
 
     let store = FeedbackStore::open(&proj.db_path())?;
@@ -352,57 +349,59 @@ async fn cmd_act(
         .unwrap_or(ticket);
     write_queue_markdown(&store, &proj.name, &proj.queue_md_path())?;
 
-    if let Some(token) = cfg.bot_token {
+    let reply_text = build_act_reply_text(action, &updated.id, note, version, reply);
+    if let (Some(text), Some(token)) = (reply_text, cfg.bot_token) {
         let client = TelegramClient::new(token, cfg.proxy_url.as_ref())?;
-        let _ = client
-            .set_message_reaction(updated.chat_id, updated.trigger_message_id, emoji)
-            .await;
-
-        let reply_text: Option<String> = match action {
-            TicketAction::Ask => Some(format!(
-                "Уточнение по #{}: {}",
-                updated.id,
-                note.unwrap_or("подскажи, пожалуйста, чуть подробнее, как это воспроизвести.")
-            )),
-            TicketAction::Done => {
-                let ver_part = version.map(|v| format!(" (версия {v})")).unwrap_or_default();
-                let note_part = note.map(|n| format!(" — {n}")).unwrap_or_default();
-                Some(format!("✅ Починили #{}{ver_part}{note_part}", updated.id))
-            }
-            TicketAction::InProgress if reply => {
-                let note_part = note.map(|n| format!(": {n}")).unwrap_or_default();
-                Some(format!("Взяли в работу #{}{note_part}", updated.id))
-            }
-            TicketAction::Reject if reply => {
-                let note_part = note.map(|n| format!(": {n}")).unwrap_or_default();
-                Some(format!("Закрыли #{}{note_part}", updated.id))
-            }
-            _ => None,
-        };
-
-        if let Some(text) = reply_text {
-            if let Ok(sent) = client
-                .send_message(
-                    updated.chat_id,
-                    &text,
-                    None,
-                    Some(updated.trigger_message_id),
-                )
-                .await
-            {
-                let _ = store.record_message(
-                    updated.chat_id,
-                    sent.message_id,
-                    &updated.id,
-                    "bot",
-                    &text,
-                );
-            }
+        if let Ok(sent) = client
+            .send_message(
+                updated.chat_id,
+                &text,
+                None,
+                Some(updated.trigger_message_id),
+            )
+            .await
+        {
+            let _ = store.record_message(
+                updated.chat_id,
+                sent.message_id,
+                &updated.id,
+                "bot",
+                &text,
+            );
         }
     }
 
     println!("{}: {}", updated.id, updated.status);
     Ok(())
+}
+
+fn build_act_reply_text(
+    action: TicketAction,
+    ticket_id: &str,
+    note: Option<&str>,
+    version: Option<&str>,
+    reply: bool,
+) -> Option<String> {
+    match action {
+        TicketAction::Ask => Some(format!(
+            "Уточнение по #{ticket_id}: {}",
+            note.unwrap_or("подскажи, пожалуйста, чуть подробнее, как это воспроизвести.")
+        )),
+        TicketAction::Done => {
+            let ver_part = version.map(|v| format!(" (версия {v})")).unwrap_or_default();
+            let note_part = note.map(|n| format!(" — {n}")).unwrap_or_default();
+            Some(format!("✅ Починили #{ticket_id}{ver_part}{note_part}"))
+        }
+        TicketAction::InProgress if reply => {
+            let note_part = note.map(|n| format!(": {n}")).unwrap_or_default();
+            Some(format!("Взяли в работу #{ticket_id}{note_part}"))
+        }
+        TicketAction::Reject if reply => {
+            let note_part = note.map(|n| format!(": {n}")).unwrap_or_default();
+            Some(format!("Закрыли #{ticket_id}{note_part}"))
+        }
+        _ => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -514,4 +513,35 @@ fn cmd_add_project(
         cfg.name, cfg.prefix, cfg.root_path, cfg.chat_id
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_act_reply_text, TicketAction};
+
+    #[test]
+    fn act_reply_text_skips_silent_transitions() {
+        assert_eq!(
+            build_act_reply_text(TicketAction::InProgress, "HM-001", None, None, false),
+            None
+        );
+        assert_eq!(
+            build_act_reply_text(TicketAction::Reject, "HM-001", Some("dup"), None, false),
+            None
+        );
+        assert_eq!(
+            build_act_reply_text(TicketAction::InProgress, "HM-001", Some("беру"), None, true),
+            Some("Взяли в работу #HM-001: беру".to_string())
+        );
+        assert_eq!(
+            build_act_reply_text(
+                TicketAction::Done,
+                "HM-001",
+                Some("готово"),
+                Some("v1.0.0"),
+                false
+            ),
+            Some("✅ Починили #HM-001 (версия v1.0.0) — готово".to_string())
+        );
+    }
 }
