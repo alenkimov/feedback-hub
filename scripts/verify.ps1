@@ -29,28 +29,81 @@ try {
     Pop-Location
 }
 
-Write-Host "==> [5/5] Secret scan gate (VG-06)"
-$tracked = git ls-files
-$forbiddenFiles = $tracked | Where-Object {
+Write-Host "==> [5/5] Secret & local-path scan gate (VG-06)"
+$forbiddenFiles = @(git ls-files; git ls-files --others --exclude-standard) | Sort-Object -Unique | Where-Object {
     $_ -match '(^|/)\.env$|\.jks$|\.keystore$|\.pem$|\.key$|\.p12$|\.ipa$|\.apk$|cookies|^projects\.yaml$|^state/|^data/'
 }
 if ($forbiddenFiles) {
-    Write-Error "VG-06 FAIL: Forbidden tracked file(s): $($forbiddenFiles -join ', ')"
+    Write-Error "VG-06 FAIL: Forbidden file(s): $($forbiddenFiles -join ', ')"
     exit 1
 }
 
-$secretPattern = 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|\bghp_[A-Za-z0-9]{20,}|\bsk-[A-Za-z0-9_-]{20,}|\bAIza[0-9A-Za-z_-]{30,}|STORE_PASSWORD='
-$scanFiles = $tracked | Where-Object {
+$secretArgs = @(
+    '-n', '-I', '-E',
+    '-e', 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY',
+    '-e', '\bghp_[A-Za-z0-9]{20,}',
+    '-e', '\bsk-[A-Za-z0-9_-]{20,}',
+    '-e', '\bAIza[0-9A-Za-z_-]{30,}',
+    '-e', 'STORE_PASSWORD=[^\s\$\{]+',
+    '-e', 'KEY_PASSWORD=[^\s\$\{]+',
+    '-e', '[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[A-Za-z0-9._-]+',
+    '-e', '/Users/[A-Za-z0-9._-]+/'
+)
+$pathspecs = @(
+    '--',
+    ':(exclude)scripts/verify.ps1',
+    ':(exclude)scripts/verify.sh',
+    ':(exclude)*.png',
+    ':(exclude)*.ico',
+    ':(exclude)*.jpg',
+    ':(exclude)*.jpeg',
+    ':(exclude)*.webp',
+    ':(exclude)*.lock'
+)
+$prevPref = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$trackedHits = @(& git grep @secretArgs @pathspecs 2>$null)
+$grepExit = $LASTEXITCODE
+$ErrorActionPreference = $prevPref
+if ($grepExit -gt 1) {
+    Write-Error "VG-06 FAIL: git grep failed with exit $grepExit"
+    exit $grepExit
+}
+
+$untrackedRegex = '(BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|\bghp_[A-Za-z0-9]{20,}|\bsk-[A-Za-z0-9_-]{20,}|\bAIza[0-9A-Za-z_-]{30,}|STORE_PASSWORD=[^\s\$\{]+|KEY_PASSWORD=[^\s\$\{]+|[A-Za-z]:(\\{1,2}|/)Users(\\{1,2}|/)[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+/)'
+$untrackedFiles = @(git ls-files --others --exclude-standard) | Where-Object {
     $_ -notmatch '\.(png|ico|jpg|jpeg|webp|lock)$' -and $_ -ne 'scripts/verify.ps1' -and $_ -ne 'scripts/verify.sh'
 }
-foreach ($rel in $scanFiles) {
+$untrackedHits = @()
+foreach ($rel in $untrackedFiles) {
     $full = Join-Path $Root $rel
     if (-not (Test-Path $full -PathType Leaf)) { continue }
-    $hits = Select-String -Path $full -Pattern $secretPattern -ErrorAction SilentlyContinue
-    if ($hits) {
-        Write-Error "VG-06 FAIL: Potential secret detected in $rel"
-        exit 1
+    $m = Select-String -Path $full -Pattern $untrackedRegex -ErrorAction SilentlyContinue
+    foreach ($item in $m) {
+        $untrackedHits += "${rel}:$($item.LineNumber):$($item.Line)"
     }
 }
+
+$allHits = @(
+    $trackedHits
+    $untrackedHits
+) | Where-Object { $_ } | Where-Object {
+    # Allow strictly synthetic alice/bob path fixtures inside Rust #[cfg(test)] blocks.
+    $parts = $_ -split ':', 3
+    if ($parts.Count -eq 3 -and $parts[0] -match '\.rs$' -and $parts[2] -match 'Users\\+(alice|bob)\\+' -and $parts[2] -notmatch 'PRIVATE KEY|ghp_|sk-|AIza|STORE_PASSWORD=|KEY_PASSWORD=') {
+        $rsPath = Join-Path $Root $parts[0]
+        $cfgLine = (Select-String -Path $rsPath -Pattern '^\s*#\[cfg\(test\)\]' -ErrorAction SilentlyContinue | Select-Object -First 1).LineNumber
+        if ($cfgLine -and ([int]$parts[1] -gt $cfgLine)) {
+            return $false
+        }
+    }
+    return $true
+} | ForEach-Object { ($_ -split ':', 3)[0..1] -join ':' }
+if ($allHits.Count -gt 0) {
+    Write-Host "VG-06 FAIL: Potential secret or local machine path detected:" -ForegroundColor Red
+    $allHits | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
+    exit 1
+}
+Write-Host "  [PASS] VG-06 secret & local-path scan (0 hits, 0 forbidden files)"
 
 Write-Host "VERIFIED"
