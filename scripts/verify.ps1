@@ -12,7 +12,9 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 node scripts/check-sloc.mjs --root . --include src --include src-tauri/src --baseline scripts/sloc-baseline.json --quiet-warnings
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "==> [2/5] TypeScript strict check & Vite production bundle"
+Write-Host "==> [2/5] TypeScript strict check, UI unit tests & Vite production bundle"
+npm test
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 npm run build
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -22,7 +24,9 @@ try {
     cargo test
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "==> [4/5] Rust clippy (-D warnings)"
+    Write-Host "==> [4/5] Rust format & clippy (-D warnings)"
+    cargo fmt --check
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     cargo clippy --all-targets -- -D warnings
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
@@ -90,7 +94,7 @@ $allHits = @(
 ) | Where-Object { $_ } | Where-Object {
     # Allow strictly synthetic alice/bob path fixtures inside Rust #[cfg(test)] blocks.
     $parts = $_ -split ':', 3
-    if ($parts.Count -eq 3 -and $parts[0] -match '\.rs$' -and $parts[2] -match 'Users\\+(alice|bob)\\+' -and $parts[2] -notmatch 'PRIVATE KEY|ghp_|sk-|AIza|STORE_PASSWORD=|KEY_PASSWORD=') {
+    if ($parts.Count -eq 3 -and $parts[0] -match '\.rs$' -and $parts[2] -match 'Users(\\{1,2}|/)(alice|bob)(\\{1,2}|/)' -and $parts[2] -notmatch 'PRIVATE KEY|ghp_|sk-|AIza|STORE_PASSWORD=|KEY_PASSWORD=') {
         $rsPath = Join-Path $Root $parts[0]
         $cfgLine = (Select-String -Path $rsPath -Pattern '^\s*#\[cfg\(test\)\]' -ErrorAction SilentlyContinue | Select-Object -First 1).LineNumber
         if ($cfgLine -and ([int]$parts[1] -gt $cfgLine)) {

@@ -19,7 +19,9 @@ import {
   roleLabel,
   statusLabel,
 } from "../format";
-import type { ProjectCardDto } from "../types";
+import { useCopyFlash } from "../hooks";
+import type { ChatDto, MemberDto, ProjectCardDto, TicketDto } from "../types";
+import { InlineCardError } from "./ErrorBanner";
 import { TrashSection } from "./TrashSection";
 
 interface ProjectCardProps {
@@ -55,29 +57,254 @@ function statusDotColor(status: string): string {
   }
 }
 
+function ChatMemberRow({ member }: { member: MemberDto }) {
+  const roleText = roleLabel(member.role);
+  return (
+    <li className="flex items-center justify-between gap-2 rounded-md bg-[var(--bg-canvas)] px-2 py-1.5">
+      <div className="flex min-w-0 items-center gap-2">
+        {member.avatar_data_uri ? (
+          <img
+            src={member.avatar_data_uri}
+            alt={member.full_name}
+            data-avatar="member"
+            className="h-6 w-6 shrink-0 rounded-full object-cover"
+          />
+        ) : (
+          <div
+            data-avatar="member-fallback"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--text-secondary)]"
+          >
+            {initialsFromTitle(member.full_name)}
+          </div>
+        )}
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+              {member.full_name}
+            </span>
+            {roleText && (
+              <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1.5 py-0.2 text-[11px] text-[var(--accent)]">
+                {roleText}
+              </span>
+            )}
+          </div>
+          <div className="truncate text-[11px] text-[var(--text-muted)] tabular">
+            {member.username ? `@${member.username} · ` : ""}id: {member.tg_id}
+          </div>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+interface ChatRosterSectionProps {
+  slug: string;
+  chat: ChatDto | null;
+  copiedBind: boolean;
+  onCopyBind: () => void;
+}
+
+function ChatRosterSection({
+  slug,
+  chat,
+  copiedBind,
+  onCopyBind,
+}: ChatRosterSectionProps) {
+  if (!chat) {
+    return (
+      <div className="border-t border-[var(--border-default)] px-3.5 py-2.5">
+        <div className="flex items-center justify-between gap-2 rounded-md bg-[var(--bg-canvas)] px-2.5 py-2 text-[12px] text-[var(--text-secondary)]">
+          <span className="min-w-0">
+            Чат не привязан. Отправьте в группе{" "}
+            <code className="rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[11px] text-[var(--accent)]">
+              /bind {slug}
+            </code>
+          </span>
+          <button
+            type="button"
+            onClick={onCopyBind}
+            title="Скопировать команду /bind"
+            aria-label="Скопировать команду /bind"
+            className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+          >
+            {copiedBind ? (
+              <Check size={12} strokeWidth={1.75} />
+            ) : (
+              <Copy size={12} strokeWidth={1.75} />
+            )}
+            {copiedBind ? "Скопировано" : "Копия"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="border-t border-[var(--border-default)] px-3.5 py-2.5">
+      <details className="roster-details">
+        <summary className="flex items-center justify-between gap-2.5 rounded-md py-0.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {chat.avatar_data_uri ? (
+              <img
+                src={chat.avatar_data_uri}
+                alt={chat.title}
+                data-avatar="chat"
+                className="h-9 w-9 shrink-0 rounded-full border border-[var(--border-default)] object-cover"
+              />
+            ) : (
+              <div
+                data-avatar="chat-fallback"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-subtle)] text-[12px] font-semibold text-[var(--accent)]"
+              >
+                {initialsFromTitle(chat.title)}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                {chat.title}
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)] tabular">
+                ID чата: {chat.chat_id}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] tabular">
+            <Users
+              size={12}
+              strokeWidth={1.75}
+              className="text-[var(--text-muted)]"
+            />
+            <span>
+              {chat.known_count} из {chat.member_count}
+            </span>
+            <ChevronRight
+              size={12}
+              strokeWidth={1.75}
+              className="roster-chevron text-[var(--text-muted)]"
+            />
+          </div>
+        </summary>
+
+        <div className="mt-2.5 border-t border-[var(--border-default)] pt-2">
+          <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+            <span>Участники чата ({formatMembersCount(chat.member_count)})</span>
+            <span className="tabular">Известно: {chat.known_count}</span>
+          </div>
+
+          {chat.members.length === 0 ? (
+            <p className="py-1.5 text-[12px] text-[var(--text-muted)]">
+              Нажмите «Обновить чаты» или дождитесь сообщений в группе — список
+              пополняется автоматически.
+            </p>
+          ) : (
+            <ul className="space-y-1.5">
+              {chat.members.map((m) => (
+                <ChatMemberRow key={m.tg_id} member={m} />
+              ))}
+            </ul>
+          )}
+        </div>
+      </details>
+    </div>
+  );
+}
+
+interface TicketRowItemProps {
+  ticket: TicketDto;
+  trashing: boolean;
+  onTrash: (ticketId: string) => void;
+}
+
+function TicketRowItem({ ticket, trashing, onTrash }: TicketRowItemProps) {
+  return (
+    <li className="py-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0 text-[12px] font-semibold text-[var(--text-primary)] tabular">
+            #{ticket.id}
+          </span>
+          <span
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${kindBadgeClasses(ticket.kind)}`}
+          >
+            {kindLabel(ticket.kind)}
+          </span>
+          <span className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+            <span
+              className={`inline-block h-1.5 w-1.5 rounded-full ${statusDotColor(ticket.status)}`}
+            />
+            {statusLabel(ticket.status)}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {ticket.attachment_count > 0 && (
+            <span
+              title={`Файлов во вложении: ${ticket.attachment_count}`}
+              className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)] tabular"
+            >
+              <Paperclip size={11} strokeWidth={1.75} />
+              {ticket.attachment_count}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={trashing}
+            onClick={() => onTrash(ticket.id)}
+            title="Переместить в корзину"
+            aria-label={`Переместить тикет #${ticket.id} в корзину`}
+            className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger)] disabled:opacity-40"
+          >
+            <Trash2 size={12} strokeWidth={1.75} />
+          </button>
+        </div>
+      </div>
+
+      <p className="mt-1 line-clamp-2 text-[13px] font-medium text-[var(--text-primary)]">
+        {ticket.title}
+      </p>
+
+      {ticket.summary_ru && (
+        <p className="mt-0.5 line-clamp-2 text-[12px] text-[var(--text-secondary)]">
+          {ticket.summary_ru}
+        </p>
+      )}
+
+      <div className="mt-1.5 truncate text-[11px] text-[var(--text-muted)] tabular">
+        Автор:{" "}
+        <span className="text-[var(--text-secondary)]">
+          {formatShortAuthor(
+            ticket.author_display,
+            ticket.author_username,
+            ticket.author_tg_id,
+          )}
+        </span>
+      </div>
+    </li>
+  );
+}
+
 export function ProjectCard({ project, onChanged }: ProjectCardProps) {
   const [showAllTickets, setShowAllTickets] = useState(false);
-  const [copiedBind, setCopiedBind] = useState(false);
+  const [copiedBind, copyBind] = useCopyFlash(1600);
   const [trashingId, setTrashingId] = useState<string | null>(null);
+  const [cardError, setCardError] = useState<string | null>(null);
 
   async function handleTrashTicket(ticketId: string) {
     setTrashingId(ticketId);
+    setCardError(null);
     try {
       await invoke("trash_ticket", { slug: project.slug, ticketId });
       await onChanged();
+    } catch (err) {
+      setCardError(String(err));
     } finally {
       setTrashingId(null);
     }
   }
 
-  async function copyBindCommand() {
-    try {
-      await navigator.clipboard.writeText(`/bind ${project.slug}`);
-      setCopiedBind(true);
-      window.setTimeout(() => setCopiedBind(false), 1600);
-    } catch {
-      // Clipboard may be restricted in headless preview
-    }
+  function copyBindCommand() {
+    return copyBind(`/bind ${project.slug}`);
   }
 
   const visibleTickets = showAllTickets
@@ -86,10 +313,11 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
   const hiddenCount = Math.max(0, project.tickets.length - visibleTickets.length);
 
   async function openPath(target: string) {
+    setCardError(null);
     try {
       await invoke("open_local_path", { path: target });
     } catch (err) {
-      console.error("Failed to open local path:", err);
+      setCardError(String(err));
     }
   }
 
@@ -136,142 +364,12 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
         </div>
       </div>
 
-      {/* Linked Telegram Chat + Expandable Member Roster */}
-      <div className="border-t border-[var(--border-default)] px-3.5 py-2.5">
-        {project.chat ? (
-          <details className="roster-details">
-            <summary className="flex items-center justify-between gap-2.5 rounded-md py-0.5">
-              <div className="flex min-w-0 items-center gap-2.5">
-                {project.chat.avatar_data_uri ? (
-                  <img
-                    src={project.chat.avatar_data_uri}
-                    alt={project.chat.title}
-                    data-avatar="chat"
-                    className="h-9 w-9 shrink-0 rounded-full border border-[var(--border-default)] object-cover"
-                  />
-                ) : (
-                  <div
-                    data-avatar="chat-fallback"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-subtle)] text-[12px] font-semibold text-[var(--accent)]"
-                  >
-                    {initialsFromTitle(project.chat.title)}
-                  </div>
-                )}
-                <div className="min-w-0">
-                  <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                    {project.chat.title}
-                  </div>
-                  <div className="text-[11px] text-[var(--text-muted)] tabular">
-                    ID чата: {project.chat.chat_id}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] tabular">
-                <Users
-                  size={12}
-                  strokeWidth={1.75}
-                  className="text-[var(--text-muted)]"
-                />
-                <span>
-                  {project.chat.known_count} из {project.chat.member_count}
-                </span>
-                <ChevronRight
-                  size={12}
-                  strokeWidth={1.75}
-                  className="roster-chevron text-[var(--text-muted)]"
-                />
-              </div>
-            </summary>
-
-            <div className="mt-2.5 border-t border-[var(--border-default)] pt-2">
-              <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                <span>
-                  Участники чата ({formatMembersCount(project.chat.member_count)})
-                </span>
-                <span className="tabular">
-                  Известно: {project.chat.known_count}
-                </span>
-              </div>
-
-              {project.chat.members.length === 0 ? (
-                <p className="py-1.5 text-[12px] text-[var(--text-muted)]">
-                  Нажмите «Обновить чаты» или дождитесь сообщений в группе — список
-                  пополняется автоматически.
-                </p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {project.chat.members.map((m) => {
-                    const roleText = roleLabel(m.role);
-                    return (
-                      <li
-                        key={m.tg_id}
-                        className="flex items-center justify-between gap-2 rounded-md bg-[var(--bg-canvas)] px-2 py-1.5"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          {m.avatar_data_uri ? (
-                            <img
-                              src={m.avatar_data_uri}
-                              alt={m.full_name}
-                              data-avatar="member"
-                              className="h-6 w-6 shrink-0 rounded-full object-cover"
-                            />
-                          ) : (
-                            <div
-                              data-avatar="member-fallback"
-                              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--text-secondary)]"
-                            >
-                              {initialsFromTitle(m.full_name)}
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                                {m.full_name}
-                              </span>
-                              {roleText && (
-                                <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1.5 py-0.2 text-[11px] text-[var(--accent)]">
-                                  {roleText}
-                                </span>
-                              )}
-                            </div>
-                            <div className="truncate text-[11px] text-[var(--text-muted)] tabular">
-                              {m.username ? `@${m.username} · ` : ""}id: {m.tg_id}
-                            </div>
-                          </div>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          </details>
-        ) : (
-          <div className="flex items-center justify-between gap-2 rounded-md bg-[var(--bg-canvas)] px-2.5 py-2 text-[12px] text-[var(--text-secondary)]">
-            <span className="min-w-0">
-              Чат не привязан. Отправьте в группе{" "}
-              <code className="rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[11px] text-[var(--accent)]">
-                /bind {project.slug}
-              </code>
-            </span>
-            <button
-              type="button"
-              onClick={copyBindCommand}
-              title="Скопировать команду /bind"
-              aria-label="Скопировать команду /bind"
-              className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-            >
-              {copiedBind ? (
-                <Check size={12} strokeWidth={1.75} />
-              ) : (
-                <Copy size={12} strokeWidth={1.75} />
-              )}
-              {copiedBind ? "Скопировано" : "Копия"}
-            </button>
-          </div>
-        )}
-      </div>
+      <ChatRosterSection
+        slug={project.slug}
+        chat={project.chat}
+        copiedBind={copiedBind}
+        onCopyBind={() => void copyBindCommand()}
+      />
 
       {/* Recent Open Tickets */}
       <div className="border-t border-[var(--border-default)] px-3.5 py-2.5">
@@ -293,69 +391,12 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
         ) : (
           <ul className="divide-y divide-[var(--border-default)] border-t border-[var(--border-default)]">
             {visibleTickets.map((t) => (
-              <li key={t.id} className="py-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="shrink-0 text-[12px] font-semibold text-[var(--text-primary)] tabular">
-                      #{t.id}
-                    </span>
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${kindBadgeClasses(t.kind)}`}
-                    >
-                      {kindLabel(t.kind)}
-                    </span>
-                    <span className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                      <span
-                        className={`inline-block h-1.5 w-1.5 rounded-full ${statusDotColor(t.status)}`}
-                      />
-                      {statusLabel(t.status)}
-                    </span>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {t.attachment_count > 0 && (
-                      <span
-                        title={`Файлов во вложении: ${t.attachment_count}`}
-                        className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)] tabular"
-                      >
-                        <Paperclip size={11} strokeWidth={1.75} />
-                        {t.attachment_count}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      disabled={trashingId === t.id}
-                      onClick={() => void handleTrashTicket(t.id)}
-                      title="Переместить в корзину"
-                      aria-label={`Переместить тикет #${t.id} в корзину`}
-                      className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger)] disabled:opacity-40"
-                    >
-                      <Trash2 size={12} strokeWidth={1.75} />
-                    </button>
-                  </div>
-                </div>
-
-                <p className="mt-1 line-clamp-2 text-[13px] font-medium text-[var(--text-primary)]">
-                  {t.title}
-                </p>
-
-                {t.summary_ru && (
-                  <p className="mt-0.5 line-clamp-2 text-[12px] text-[var(--text-secondary)]">
-                    {t.summary_ru}
-                  </p>
-                )}
-
-                <div className="mt-1.5 truncate text-[11px] text-[var(--text-muted)] tabular">
-                  Автор:{" "}
-                  <span className="text-[var(--text-secondary)]">
-                    {formatShortAuthor(
-                      t.author_display,
-                      t.author_username,
-                      t.author_tg_id,
-                    )}
-                  </span>
-                </div>
-              </li>
+              <TicketRowItem
+                key={t.id}
+                ticket={t}
+                trashing={trashingId === t.id}
+                onTrash={(id) => void handleTrashTicket(id)}
+              />
             ))}
           </ul>
         )}
@@ -387,6 +428,12 @@ export function ProjectCard({ project, onChanged }: ProjectCardProps) {
         items={project.trashed_tickets}
         onChanged={onChanged}
       />
+
+      {cardError && (
+        <div className="border-t border-[var(--border-default)] px-3.5 py-2">
+          <InlineCardError message={cardError} />
+        </div>
+      )}
     </section>
   );
 }

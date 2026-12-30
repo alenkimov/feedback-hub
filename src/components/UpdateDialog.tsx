@@ -1,66 +1,27 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, Download, ShieldAlert, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import {
+  isNewerCalver,
+  parseCalverTuple,
+  recordAutoUpdateCheckNow,
+  shouldRunAutoUpdateCheck,
+  shouldShowAutoUpdateDialog,
+  SNOOZE_MS,
+  STORAGE_SKIPPED_KEY,
+  STORAGE_SNOOZE_UNTIL_KEY,
+} from "../calver";
+import { useModalDialog } from "../hooks";
 import type { UpdateCheckResultDto } from "../types";
 import { InlineCardError } from "./ErrorBanner";
 
-const STORAGE_SKIPPED_KEY = "feedback_hub.skipped_version";
-const STORAGE_SNOOZE_UNTIL_KEY = "feedback_hub.update_snooze_until";
-const STORAGE_LAST_CHECK_KEY = "feedback_hub.last_update_check_at";
-const SNOOZE_MS = 24 * 60 * 60 * 1000;
-const AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
-
-export function parseCalverTuple(raw: string): [number, number, number] | null {
-  const clean = raw.trim().replace(/^[vV]/, "");
-  const parts = clean.split(".");
-  if (parts.length !== 3) return null;
-  const nums = parts.map((p) => Number.parseInt(p, 10));
-  if (nums.some((n) => !Number.isFinite(n) || Number.isNaN(n) || n < 0)) {
-    return null;
-  }
-  const [y, m, n] = nums;
-  if (m < 1 || m > 12) return null;
-  return [y, m, n];
-}
-
-export function isNewerCalver(candidate: string, current: string): boolean {
-  const a = parseCalverTuple(candidate);
-  const b = parseCalverTuple(current);
-  if (!a || !b) return false;
-  if (a[0] !== b[0]) return a[0] > b[0];
-  if (a[1] !== b[1]) return a[1] > b[1];
-  return a[2] > b[2];
-}
-
-export function shouldRunAutoUpdateCheck(): boolean {
-  const raw = window.localStorage.getItem(STORAGE_LAST_CHECK_KEY);
-  if (!raw) return true;
-  const last = Number(raw);
-  if (!Number.isFinite(last)) return true;
-  return Date.now() - last >= AUTO_CHECK_INTERVAL_MS;
-}
-
-export function recordAutoUpdateCheckNow(): void {
-  window.localStorage.setItem(STORAGE_LAST_CHECK_KEY, String(Date.now()));
-}
-
-export function shouldShowAutoUpdateDialog(res: UpdateCheckResultDto): boolean {
-  if (!res.available || !res.latest_version) return false;
-  if (!isNewerCalver(res.latest_version, res.current_version)) return false;
-  if (res.urgency === "critical") return true;
-  if (res.urgency === "silent") return false;
-
-  const skipped = window.localStorage.getItem(STORAGE_SKIPPED_KEY);
-  if (skipped && !isNewerCalver(res.latest_version, skipped)) {
-    return false;
-  }
-  const snoozeRaw = window.localStorage.getItem(STORAGE_SNOOZE_UNTIL_KEY);
-  const snoozeUntil = snoozeRaw ? Number(snoozeRaw) : 0;
-  if (Number.isFinite(snoozeUntil) && Date.now() < snoozeUntil) {
-    return false;
-  }
-  return true;
-}
+export {
+  isNewerCalver,
+  parseCalverTuple,
+  recordAutoUpdateCheckNow,
+  shouldRunAutoUpdateCheck,
+  shouldShowAutoUpdateDialog,
+};
 
 function formatSizeMb(sizeBytes: number | null): string | null {
   if (!sizeBytes || sizeBytes <= 0) return null;
@@ -74,23 +35,116 @@ interface UpdateDialogProps {
   onClose: () => void;
 }
 
+interface UpdateDialogHeaderProps {
+  isCritical: boolean;
+  title: string;
+  subtitle: string;
+  onSnooze: () => void;
+}
+
+function UpdateDialogHeader({
+  isCritical,
+  title,
+  subtitle,
+  onSnooze,
+}: UpdateDialogHeaderProps) {
+  return (
+    <div className="flex items-start justify-between gap-3 border-b border-[var(--border-default)] px-4 py-3">
+      <div className="flex min-w-0 items-start gap-2.5">
+        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent)]">
+          {isCritical ? (
+            <ShieldAlert size={16} strokeWidth={1.75} />
+          ) : (
+            <Download size={16} strokeWidth={1.75} />
+          )}
+        </div>
+        <div className="min-w-0">
+          <h1
+            id="update-dialog-title"
+            className="text-[14px] font-semibold text-[var(--text-primary)] tabular"
+          >
+            {title}
+          </h1>
+          <p className="mt-0.5 text-[12px] text-[var(--text-muted)] tabular">
+            {subtitle}
+          </p>
+        </div>
+      </div>
+
+      {!isCritical && (
+        <button
+          type="button"
+          onClick={onSnooze}
+          aria-label="Закрыть окно обновления"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+        >
+          <X size={15} strokeWidth={1.75} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface UpdateDialogActionsProps {
+  installing: boolean;
+  isCritical: boolean;
+  onInstall: () => void;
+  onSnooze: () => void;
+  onSkip: () => void;
+}
+
+function UpdateDialogActions({
+  installing,
+  isCritical,
+  onInstall,
+  onSnooze,
+  onSkip,
+}: UpdateDialogActionsProps) {
+  return (
+    <div className="space-y-2 border-t border-[var(--border-default)] pt-3">
+      <button
+        type="button"
+        autoFocus
+        disabled={installing}
+        onClick={onInstall}
+        className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[oklch(0.145_0.004_260)] disabled:opacity-50"
+      >
+        <Download size={14} strokeWidth={1.75} />
+        {installing
+          ? "Загружаю обновление…"
+          : isCritical
+            ? "Обновить сейчас"
+            : "Обновить"}
+      </button>
+
+      {!isCritical && (
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onSnooze}
+            className="h-8 flex-1 rounded-md border border-[var(--border-default)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+          >
+            Напомнить позже
+          </button>
+          <button
+            type="button"
+            onClick={onSkip}
+            className="h-8 flex-1 rounded-md px-2.5 text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-secondary)]"
+          >
+            Пропустить версию
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function UpdateDialog({ open, update, onClose }: UpdateDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useModalDialog(Boolean(open && update), () => setError(null));
 
   const isCritical = update?.urgency === "critical";
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && update && !dialog.open) {
-      setError(null);
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
-  }, [open, update]);
 
   if (!update || !update.latest_version) {
     return <dialog ref={dialogRef} className="hub-dialog" />;
@@ -149,39 +203,12 @@ export function UpdateDialog({ open, update, onClose }: UpdateDialogProps) {
         }
       }}
     >
-      <div className="flex items-start justify-between gap-3 border-b border-[var(--border-default)] px-4 py-3">
-        <div className="flex min-w-0 items-start gap-2.5">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent)]">
-            {isCritical ? (
-              <ShieldAlert size={16} strokeWidth={1.75} />
-            ) : (
-              <Download size={16} strokeWidth={1.75} />
-            )}
-          </div>
-          <div className="min-w-0">
-            <h1
-              id="update-dialog-title"
-              className="text-[14px] font-semibold text-[var(--text-primary)] tabular"
-            >
-              {update.title_ru || `Доступно обновление ${latestVersion}`}
-            </h1>
-            <p className="mt-0.5 text-[12px] text-[var(--text-muted)] tabular">
-              {subtitle}
-            </p>
-          </div>
-        </div>
-
-        {!isCritical && (
-          <button
-            type="button"
-            onClick={handleSnooze}
-            aria-label="Закрыть окно обновления"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-          >
-            <X size={15} strokeWidth={1.75} />
-          </button>
-        )}
-      </div>
+      <UpdateDialogHeader
+        isCritical={isCritical}
+        title={update.title_ru || `Доступно обновление ${latestVersion}`}
+        subtitle={subtitle}
+        onSnooze={handleSnooze}
+      />
 
       <div className="space-y-3 p-4">
         {isCritical && (
@@ -225,41 +252,13 @@ export function UpdateDialog({ open, update, onClose }: UpdateDialogProps) {
 
         {error && <InlineCardError message={error} />}
 
-        <div className="space-y-2 border-t border-[var(--border-default)] pt-3">
-          <button
-            type="button"
-            autoFocus
-            disabled={installing}
-            onClick={() => void handleInstall()}
-            className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[oklch(0.145_0.004_260)] disabled:opacity-50"
-          >
-            <Download size={14} strokeWidth={1.75} />
-            {installing
-              ? "Загружаю обновление…"
-              : isCritical
-                ? "Обновить сейчас"
-                : "Обновить"}
-          </button>
-
-          {!isCritical && (
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={handleSnooze}
-                className="h-8 flex-1 rounded-md border border-[var(--border-default)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              >
-                Напомнить позже
-              </button>
-              <button
-                type="button"
-                onClick={handleSkip}
-                className="h-8 flex-1 rounded-md px-2.5 text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-secondary)]"
-              >
-                Пропустить версию
-              </button>
-            </div>
-          )}
-        </div>
+        <UpdateDialogActions
+          installing={installing}
+          isCritical={isCritical}
+          onInstall={() => void handleInstall()}
+          onSnooze={handleSnooze}
+          onSkip={handleSkip}
+        />
       </div>
     </dialog>
   );

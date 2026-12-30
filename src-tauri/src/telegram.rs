@@ -26,7 +26,9 @@ pub enum TelegramError {
     FileTooBig,
     #[error("Ошибка Telegram API ({code}): {description}")]
     Api { code: i64, description: String },
-    #[error("Сетевая ошибка Telegram (status={status:?}, timeout={is_timeout}, connect={is_connect})")]
+    #[error(
+        "Сетевая ошибка Telegram (status={status:?}, timeout={is_timeout}, connect={is_connect})"
+    )]
     Network {
         status: Option<u16>,
         is_timeout: bool,
@@ -227,8 +229,9 @@ impl TelegramClient {
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(40));
         if let Some(proxy_url) = proxy {
-            let parsed = reqwest::Proxy::all(proxy_url.expose())
-                .map_err(|_| TelegramError::ClientBuild("Некорректный FEEDBACK_PROXY_URL".into()))?;
+            let parsed = reqwest::Proxy::all(proxy_url.expose()).map_err(|_| {
+                TelegramError::ClientBuild("Некорректный FEEDBACK_PROXY_URL".into())
+            })?;
             builder = builder.proxy(parsed);
         }
         let http = builder
@@ -238,7 +241,10 @@ impl TelegramClient {
     }
 
     fn api_url(&self, method: &str) -> String {
-        format!("https://api.telegram.org/bot{}/{method}", self.token.expose())
+        format!(
+            "https://api.telegram.org/bot{}/{method}",
+            self.token.expose()
+        )
     }
 
     fn file_url(&self, file_path: &str) -> String {
@@ -291,10 +297,7 @@ impl TelegramClient {
             return Err(TelegramError::Conflict);
         }
         if code == 429 {
-            let wait = parsed
-                .parameters
-                .and_then(|p| p.retry_after)
-                .unwrap_or(5);
+            let wait = parsed.parameters.and_then(|p| p.retry_after).unwrap_or(5);
             return Err(TelegramError::RetryAfter(wait));
         }
         if code == 400 && desc_low.contains("file is too big") {

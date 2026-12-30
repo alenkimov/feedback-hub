@@ -79,11 +79,10 @@ pub fn scrub_sensitive(text: &str) -> String {
     let key_rx = KEY_RX.get_or_init(|| {
         Regex::new(r"\b(?:sk-|sl_sk_|ghp_)[A-Za-z0-9_-]{16,}\b").unwrap_or_else(|_| unreachable!())
     });
-    let proxy_rx = PROXY_CRED_RX.get_or_init(|| {
-        Regex::new(r"://[^/\s@]+:[^/\s@]+@").unwrap_or_else(|_| unreachable!())
-    });
+    let proxy_rx = PROXY_CRED_RX
+        .get_or_init(|| Regex::new(r"://[^/\s@]+:[^/\s@]+@").unwrap_or_else(|_| unreachable!()));
     let path_rx = PATH_RX.get_or_init(|| {
-        Regex::new(r#"(?:[A-Za-z]:\\Users\\|/Users/)[^\s"'<>]+"#)
+        Regex::new(r#"(?:[A-Za-z]:(?:\\|/)Users(?:\\|/)|/Users/)[^\s"'<>]+"#)
             .unwrap_or_else(|_| unreachable!())
     });
 
@@ -192,7 +191,12 @@ impl ProjectConfig {
     }
 
     pub fn resolve_context_path(&self) -> Option<PathBuf> {
-        if let Some(raw) = self.context_rel_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(raw) = self
+            .context_rel_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let rel = Path::new(raw);
             let candidate = if rel.is_absolute() {
                 rel.to_path_buf()
@@ -203,7 +207,11 @@ impl ProjectConfig {
                 return Some(candidate);
             }
         }
-        for rel in ["docs/FEEDBACK_CONTEXT.md", "FEEDBACK_CONTEXT.md", "llms.txt"] {
+        for rel in [
+            "docs/FEEDBACK_CONTEXT.md",
+            "FEEDBACK_CONTEXT.md",
+            "llms.txt",
+        ] {
             let candidate = self.root_dir().join(rel);
             if candidate.is_file() {
                 return Some(candidate);
@@ -247,11 +255,16 @@ impl ProjectsFile {
     }
 }
 
-fn normalize_path_key(p: &Path) -> String {
-    let canonical = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+/// Canonicalize when possible and normalize path separators to POSIX `/` without `\\?\`.
+pub fn to_posix_path(path: &Path) -> String {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let s = canonical.to_string_lossy().replace('\\', "/");
-    let stripped = s.strip_prefix("//?/").unwrap_or(&s);
-    let trimmed = stripped.trim_end_matches('/');
+    s.strip_prefix("//?/").unwrap_or(&s).to_string()
+}
+
+fn normalize_path_key(p: &Path) -> String {
+    let posix = to_posix_path(p);
+    let trimmed = posix.trim_end_matches('/');
     if cfg!(windows) {
         trimmed.to_lowercase()
     } else {
@@ -408,8 +421,8 @@ pub fn load_projects(hub_root: &Path) -> Result<ProjectsFile> {
     if !path.is_file() {
         return Ok(ProjectsFile::default());
     }
-    let text = fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read {}", path.display()))?;
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("Failed to read {}", path.display()))?;
     if text.trim().is_empty() {
         return Ok(ProjectsFile::default());
     }
@@ -425,8 +438,7 @@ pub fn save_projects(hub_root: &Path, projects: &ProjectsFile) -> Result<()> {
     let header = "# Local project registry (gitignored). Managed by feedback-hub.\n";
     fs::write(&tmp, format!("{header}{yaml}"))
         .with_context(|| format!("Failed to write {}", tmp.display()))?;
-    fs::rename(&tmp, &path)
-        .with_context(|| format!("Failed to replace {}", path.display()))?;
+    fs::rename(&tmp, &path).with_context(|| format!("Failed to replace {}", path.display()))?;
     Ok(())
 }
 
@@ -477,10 +489,6 @@ pub fn user_home_dir() -> Result<PathBuf> {
     anyhow::bail!("Could not determine user home directory (USERPROFILE/HOME unset)")
 }
 
-fn to_forward_slash(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
-}
-
 #[derive(Debug, Serialize)]
 struct SidecarConfig {
     command: String,
@@ -524,13 +532,13 @@ pub fn sync_sidecar_json(hub_root: &Path, projects: &ProjectsFile) -> Result<Pat
 
     let mut grants = Vec::new();
     for cfg in projects.projects.values() {
-        grants.push(format!("read_file({})", to_forward_slash(&cfg.feedback_dir())));
-        grants.push(format!("read_file({})", to_forward_slash(&cfg.backlog_path())));
-        grants.push(format!("write_file({})", to_forward_slash(&cfg.packets_dir())));
+        grants.push(format!("read_file({})", to_posix_path(&cfg.feedback_dir())));
+        grants.push(format!("read_file({})", to_posix_path(&cfg.backlog_path())));
+        grants.push(format!("write_file({})", to_posix_path(&cfg.packets_dir())));
     }
 
     let payload = SidecarConfig {
-        command: to_forward_slash(&exe_path),
+        command: to_posix_path(&exe_path),
         args: vec!["bridge".to_string()],
         restart_policy: "always".to_string(),
         display_name: "Feedback Hub Bridge".to_string(),
@@ -587,11 +595,7 @@ impl BridgeHeartbeat {
     }
 }
 
-pub fn write_bridge_heartbeat(
-    hub_root: &Path,
-    daily_count: u32,
-    daily_limit: u32,
-) -> Result<()> {
+pub fn write_bridge_heartbeat(hub_root: &Path, daily_count: u32, daily_limit: u32) -> Result<()> {
     let state_dir = hub_root.join("state");
     fs::create_dir_all(&state_dir)?;
     let hb = BridgeHeartbeat {
@@ -735,11 +739,16 @@ mod tests {
         let token = BotToken::new("123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ12345");
         assert_eq!(format!("{:?}", token), "Some([REDACTED_BOT_TOKEN])");
         let scrubbed = scrub_sensitive(
-            "err https://api.telegram.org/bot123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ12345/getMe C:\\Users\\alice\\secret socks5://u:p@127.0.0.1:1080",
+            "err https://api.telegram.org/bot123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ12345/getMe C:\\Users\\alice\\secret C:/Users/alice/posix/secret /Users/bob/docs socks5://u:p@127.0.0.1:1080",
         );
         assert!(!scrubbed.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ12345"));
         assert!(!scrubbed.contains("alice"));
+        assert!(!scrubbed.contains("bob"));
         assert!(!scrubbed.contains("u:p@"));
+        assert_eq!(
+            scrub_sensitive("C:/Users/alice/posix/secret"),
+            "[LOCAL_PATH]"
+        );
     }
 
     #[test]
@@ -770,7 +779,10 @@ mod tests {
         let docs_ctx = dir.path().join("docs").join("FEEDBACK_CONTEXT.md");
         fs::create_dir_all(docs_ctx.parent().expect("parent")).expect("mkdir");
         fs::write(&docs_ctx, "# Context").expect("write ctx");
-        assert_eq!(loaded.projects["demo"].resolve_context_path(), Some(docs_ctx));
+        assert_eq!(
+            loaded.projects["demo"].resolve_context_path(),
+            Some(docs_ctx)
+        );
 
         assert!(ensure_gitignore_has_feedback(dir.path()).expect("gitignore 1"));
         assert!(!ensure_gitignore_has_feedback(dir.path()).expect("gitignore 2"));

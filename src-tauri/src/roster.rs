@@ -385,8 +385,8 @@ pub async fn refresh_chat(
                     "administrator" => "admin",
                     _ => "member",
                 };
-                let avatar = ensure_user_avatar(client, hub_root, hub_store, chat_id, admin.user.id)
-                    .await;
+                let avatar =
+                    ensure_user_avatar(client, hub_root, hub_store, chat_id, admin.user.id).await;
                 let _ = hub_store.upsert_member(
                     chat_id,
                     admin.user.id,
@@ -445,7 +445,11 @@ async fn ensure_user_avatar(
     if full.is_file() {
         return Some(rel);
     }
-    if hub_store.member_has_avatar(chat_id, user_id).unwrap_or(false) && full.is_file() {
+    if hub_store
+        .member_has_avatar(chat_id, user_id)
+        .unwrap_or(false)
+        && full.is_file()
+    {
         return Some(rel);
     }
     let photos = client.get_user_profile_photos(user_id, 1).await.ok()?;
@@ -506,7 +510,13 @@ mod tests {
         assert_eq!(code1.len(), 4);
         assert_eq!(code1, code2);
         store.set_owner_tg_id(424242).expect("claim");
-        assert_eq!(store.effective_owner_tg_id(None).expect("owner1"), Some(424242));
-        assert_eq!(store.effective_owner_tg_id(Some(999)).expect("env wins"), Some(999));
+        assert_eq!(
+            store.effective_owner_tg_id(None).expect("owner1"),
+            Some(424242)
+        );
+        assert_eq!(
+            store.effective_owner_tg_id(Some(999)).expect("env wins"),
+            Some(999)
+        );
     }
 }

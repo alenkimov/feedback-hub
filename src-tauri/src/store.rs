@@ -1,7 +1,7 @@
 use crate::config::scrub_sensitive;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -76,6 +76,16 @@ pub struct AttachmentRow {
     pub size_bytes: i64,
     pub oversize_mb: Option<f64>,
     pub file_unique_id: String,
+}
+
+pub struct NewAttachment<'a> {
+    pub ticket_id: &'a str,
+    pub kind: &'a str,
+    pub rel_path: &'a str,
+    pub mime_type: &'a str,
+    pub size_bytes: i64,
+    pub oversize_mb: Option<f64>,
+    pub file_unique_id: &'a str,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,15 +197,6 @@ pub fn area_label_ru(area: &str) -> &str {
         "infra" => "Инфра",
         "other" => "Другое",
         other => other,
-    }
-}
-
-pub fn normalize_ticket_id(raw: &str, default_prefix: &str) -> String {
-    let cleaned = raw.trim().trim_start_matches('#').to_uppercase();
-    if let Ok(num) = cleaned.parse::<u32>() {
-        format!("{default_prefix}-{num:03}")
-    } else {
-        cleaned
     }
 }
 
@@ -431,17 +432,26 @@ impl FeedbackStore {
     }
 
     pub fn create_ticket(&self, input: NewTicketInput) -> Result<TicketRow> {
-        let seq: u32 = self
-            .get_meta("next_seq")?
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(1);
-        self.set_meta("next_seq", &(seq + 1).to_string())?;
-        let ticket_id = format!("{}-{seq:03}", input.prefix);
         let now = iso_now();
-
-        {
+        let ticket_id = {
             let conn = self.lock_conn()?;
-            conn.execute(
+            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+            let seq: u32 = tx
+                .query_row("SELECT value FROM meta WHERE key = 'next_seq'", [], |row| {
+                    row.get::<_, Option<String>>(0)
+                })
+                .optional()?
+                .flatten()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(1);
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES ('next_seq', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [&(seq + 1).to_string()],
+            )?;
+            let ticket_id = format!("{}-{seq:03}", input.prefix);
+
+            tx.execute(
                 "INSERT INTO tickets(
                     id, chat_id, trigger_message_id, author_label, author_hash,
                     author_tg_id, author_username, kind, status, raw_text, created_at, updated_at
@@ -461,7 +471,7 @@ impl FeedbackStore {
                 ],
             )?;
 
-            conn.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO ticket_messages VALUES (?1, ?2, ?3, 'user', ?4, ?5)",
                 params![
                     input.chat_id,
@@ -473,13 +483,15 @@ impl FeedbackStore {
             )?;
 
             if let Some((parent_msg_id, parent_body)) = input.parent_message {
-                conn.execute(
+                tx.execute(
                     "INSERT OR IGNORE INTO ticket_messages VALUES (?1, ?2, ?3, 'parent', ?4, ?5)",
                     params![input.chat_id, parent_msg_id, ticket_id, parent_body, now],
                 )?;
             }
-            Self::sync_ticket_fts_conn(&conn, &ticket_id)?;
-        }
+            Self::sync_ticket_fts_conn(&tx, &ticket_id)?;
+            tx.commit()?;
+            ticket_id
+        };
 
         self.get_ticket(&ticket_id)?
             .with_context(|| format!("Created ticket {ticket_id} missing on readback"))
@@ -609,30 +621,20 @@ impl FeedbackStore {
         Ok(rows)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_attachment(
-        &self,
-        ticket_id: &str,
-        kind: &str,
-        rel_path: &str,
-        mime_type: &str,
-        size_bytes: i64,
-        oversize_mb: Option<f64>,
-        file_unique_id: &str,
-    ) -> Result<()> {
+    pub fn add_attachment(&self, att: NewAttachment<'_>) -> Result<()> {
         let conn = self.lock_conn()?;
         conn.execute(
             "INSERT OR IGNORE INTO attachments(
                 ticket_id, kind, rel_path, mime_type, size_bytes, oversize_mb, file_unique_id
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
-                ticket_id,
-                kind,
-                rel_path,
-                mime_type,
-                size_bytes,
-                oversize_mb,
-                file_unique_id
+                att.ticket_id,
+                att.kind,
+                att.rel_path,
+                att.mime_type,
+                att.size_bytes,
+                att.oversize_mb,
+                att.file_unique_id
             ],
         )?;
         Ok(())
@@ -708,10 +710,7 @@ impl FeedbackStore {
         let conn = self.lock_conn()?;
         match ticket_id {
             Some(id) => {
-                conn.execute(
-                    "UPDATE tickets SET triage_inflight = 0 WHERE id = ?1",
-                    [id],
-                )?;
+                conn.execute("UPDATE tickets SET triage_inflight = 0 WHERE id = ?1", [id])?;
             }
             None => {
                 conn.execute(
@@ -734,14 +733,14 @@ impl FeedbackStore {
             .map(|d| scrub_sensitive(d).trim().to_string())
             .filter(|d| !d.is_empty());
 
-        {
+        let affected = {
             let conn = self.lock_conn()?;
-            conn.execute(
+            let updated = conn.execute(
                 "UPDATE tickets
                  SET kind = ?1, ai_title = ?2, ai_summary_ru = ?3, ai_area = ?4,
                      ai_media_notes_ru = ?5, ai_duplicate_of = ?6, status = 'ready',
                      triage_inflight = 0, triaged_at = ?7, updated_at = ?8
-                 WHERE id = ?9",
+                 WHERE id = ?9 AND status != 'trashed'",
                 params![
                     result.kind,
                     clean_title,
@@ -754,7 +753,13 @@ impl FeedbackStore {
                     result.ticket_id
                 ],
             )?;
-            Self::sync_ticket_fts_conn(&conn, &result.ticket_id)?;
+            if updated > 0 {
+                Self::sync_ticket_fts_conn(&conn, &result.ticket_id)?;
+            }
+            updated
+        };
+        if affected == 0 {
+            return Ok(None);
         }
         self.get_ticket(&result.ticket_id)
     }
@@ -962,14 +967,11 @@ mod tests {
 
         // Verify v2 -> v3 FTS5 backfill & related search with hostile FTS5 syntax
         let related = store
-            .find_related_tickets(
-                "HM-999",
-                "OR \"плавные\" * (переходы): треками",
-                6,
-                5,
-            )
+            .find_related_tickets("HM-999", "OR \"плавные\" * (переходы): треками", 6, 5)
             .expect("fts search");
-        assert!(related.iter().any(|r| r.id == "HM-029" && r.match_source == "fts5"));
+        assert!(related
+            .iter()
+            .any(|r| r.id == "HM-029" && r.match_source == "fts5"));
 
         // Empty query (screenshot-only) falls back to recent open tickets
         let fallback = store
@@ -977,5 +979,41 @@ mod tests {
             .expect("empty query fallback");
         assert!(fallback.iter().all(|r| r.match_source == "recent"));
         assert!(fallback.iter().any(|r| r.id == "HM-029"));
+    }
+
+    #[test]
+    fn apply_triage_result_does_not_resurrect_trashed_ticket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = FeedbackStore::open(&dir.path().join("feedback.db")).expect("open");
+        let ticket = store
+            .create_ticket(NewTicketInput {
+                prefix: "HM".into(),
+                chat_id: -1001,
+                trigger_message_id: 10,
+                author_label: "Олег".into(),
+                author_hash: "h1".into(),
+                author_tg_id: Some(100),
+                author_username: None,
+                kind: "bug".into(),
+                raw_text: "Баг в очереди".into(),
+                parent_message: None,
+            })
+            .expect("create");
+        store.trash_ticket(&ticket.id).expect("trash");
+
+        let res = store
+            .apply_triage_result(&TriageResult {
+                ticket_id: ticket.id.clone(),
+                kind: "bug".into(),
+                title: "Заголовок".into(),
+                summary_ru: "Описание".into(),
+                area: "ui".into(),
+                media_notes_ru: String::new(),
+                duplicate_of: None,
+            })
+            .expect("apply");
+        assert!(res.is_none());
+        let current = store.get_ticket(&ticket.id).expect("get").expect("row");
+        assert_eq!(current.status, "trashed");
     }
 }

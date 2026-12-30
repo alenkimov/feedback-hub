@@ -186,7 +186,10 @@ pub fn extract_media_refs(msg: &Message) -> Vec<MediaRef> {
             file_id: v.file_id.clone(),
             file_unique_id: v.file_unique_id.clone(),
             file_size: v.file_size,
-            mime_type: v.mime_type.clone().unwrap_or_else(|| "video/mp4".to_string()),
+            mime_type: v
+                .mime_type
+                .clone()
+                .unwrap_or_else(|| "video/mp4".to_string()),
             ext: ext_from_name(v.file_name.as_deref(), ".mp4"),
             thumb_file_id: thumb_id(v.thumbnail.as_ref()),
         });
@@ -197,7 +200,10 @@ pub fn extract_media_refs(msg: &Message) -> Vec<MediaRef> {
             file_id: a.file_id.clone(),
             file_unique_id: a.file_unique_id.clone(),
             file_size: a.file_size,
-            mime_type: a.mime_type.clone().unwrap_or_else(|| "video/mp4".to_string()),
+            mime_type: a
+                .mime_type
+                .clone()
+                .unwrap_or_else(|| "video/mp4".to_string()),
             ext: ext_from_name(a.file_name.as_deref(), ".mp4"),
             thumb_file_id: thumb_id(a.thumbnail.as_ref()),
         });
@@ -270,9 +276,10 @@ fn is_right_boundary(text: &str, end: usize) -> bool {
     if end >= text.len() {
         return true;
     }
-    text[end..].chars().next().is_some_and(|c| {
-        c.is_whitespace() || matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')')
-    })
+    text[end..]
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_whitespace() || matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')'))
 }
 
 /// Detect explicit report triggers anywhere on whitespace boundaries (never inside URLs, no `/bag`).
@@ -285,12 +292,10 @@ pub fn detect_report_trigger(text: &str, bot_username: &str) -> Option<(TicketKi
         Regex::new(r"/([A-Za-zА-Яа-яЁё0-9_]+)(?:@([A-Za-z0-9_]+))?")
             .unwrap_or_else(|_| unreachable!())
     });
-    let tag_rx = TAG_RX.get_or_init(|| {
-        Regex::new(r"#([A-Za-zА-Яа-яЁё0-9_]+)").unwrap_or_else(|_| unreachable!())
-    });
-    let spaces_rx = SPACES_RX.get_or_init(|| {
-        Regex::new(r" {2,}").unwrap_or_else(|_| unreachable!())
-    });
+    let tag_rx = TAG_RX
+        .get_or_init(|| Regex::new(r"#([A-Za-zА-Яа-яЁё0-9_]+)").unwrap_or_else(|_| unreachable!()));
+    let spaces_rx =
+        SPACES_RX.get_or_init(|| Regex::new(r" {2,}").unwrap_or_else(|_| unreachable!()));
 
     for caps in cmd_rx.captures_iter(text) {
         let whole = caps.get(0)?;

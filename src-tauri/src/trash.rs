@@ -145,10 +145,7 @@ mod tests {
         fs::create_dir_all(&packets_dir).expect("mkdir packets");
         fs::write(packets_dir.join(format!("{}.json", ticket.id)), b"{}").expect("write pkt");
 
-        let trashed = store
-            .trash_ticket(&ticket.id)
-            .expect("trash")
-            .expect("row");
+        let trashed = store.trash_ticket(&ticket.id).expect("trash").expect("row");
         assert_eq!(trashed.status, "trashed");
         assert!(store
             .list_tickets(Some(&OPEN_STATUSES), None)
@@ -157,7 +154,9 @@ mod tests {
 
         let qpath = fb_dir.join("QUEUE.md");
         write_queue_markdown(&store, "HomeMusic", &qpath).expect("queue");
-        assert!(!fs::read_to_string(&qpath).expect("read").contains(&ticket.id));
+        assert!(!fs::read_to_string(&qpath)
+            .expect("read")
+            .contains(&ticket.id));
 
         let restored = store
             .restore_ticket(&ticket.id)

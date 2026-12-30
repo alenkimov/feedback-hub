@@ -178,12 +178,7 @@ fn select_topic_snippets(
         .collect()
 }
 
-fn trigger_matches(
-    trig: &str,
-    kind_lc: &str,
-    text_lc: &str,
-    words: &HashSet<String>,
-) -> bool {
+fn trigger_matches(trig: &str, kind_lc: &str, text_lc: &str, words: &HashSet<String>) -> bool {
     if !kind_lc.is_empty() && trig == kind_lc {
         return true;
     }
@@ -477,7 +472,9 @@ Rust + React + token 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ12345
             ));
         }
         raw.push_str("\n## Кладбище (отклонённые идеи)\n");
-        raw.push_str("- Социальная лента друзей — отклонено: перегружает экран C:\\Users\\bob\\proj\n");
+        raw.push_str(
+            "- Социальная лента друзей — отклонено: перегружает экран C:\\Users\\bob\\proj\n",
+        );
         raw.push_str("- Встроенный крипто-кошелёк — не делаем никогда\n");
 
         let digest = build_backlog_digest(&raw);

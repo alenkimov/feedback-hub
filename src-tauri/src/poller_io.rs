@@ -1,6 +1,9 @@
 use crate::config::{load_projects, ProjectConfig};
 use crate::ring::{MediaRef, MAX_BOT_DOWNLOAD_BYTES};
-use crate::store::{area_label_ru, kind_label_ru, write_queue_markdown, FeedbackStore, TriageResult};
+use crate::store::{
+    area_label_ru, kind_label_ru, write_queue_markdown, FeedbackStore, NewAttachment, TicketRow,
+    TriageResult,
+};
 use crate::telegram::{escape_html, TelegramClient, TelegramError};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,12 +45,14 @@ pub async fn download_media_list(
                     client,
                     store,
                     &ticket_media_dir,
-                    ticket_id,
-                    chat_id,
-                    reply_to_message_id,
-                    idx,
                     mref,
-                    sz,
+                    OversizeCtx {
+                        ticket_id,
+                        chat_id,
+                        reply_to_message_id,
+                        idx,
+                        size_bytes: sz,
+                    },
                 )
                 .await;
                 continue;
@@ -58,15 +63,15 @@ pub async fn download_media_list(
         match client.download_file(&mref.file_id, &dest).await {
             Ok(written) => {
                 let rel_path = format!("media/{ticket_id}/{filename}");
-                let _ = store.add_attachment(
+                let _ = store.add_attachment(NewAttachment {
                     ticket_id,
-                    mref.kind,
-                    &rel_path,
-                    &mref.mime_type,
-                    written as i64,
-                    None,
-                    &mref.file_unique_id,
-                );
+                    kind: mref.kind,
+                    rel_path: &rel_path,
+                    mime_type: &mref.mime_type,
+                    size_bytes: written as i64,
+                    oversize_mb: None,
+                    file_unique_id: &mref.file_unique_id,
+                });
             }
             Err(TelegramError::FileTooBig) => {
                 let _ = fs::remove_file(&dest);
@@ -77,12 +82,14 @@ pub async fn download_media_list(
                     client,
                     store,
                     &ticket_media_dir,
-                    ticket_id,
-                    chat_id,
-                    reply_to_message_id,
-                    idx,
                     mref,
-                    fallback_size,
+                    OversizeCtx {
+                        ticket_id,
+                        chat_id,
+                        reply_to_message_id,
+                        idx,
+                        size_bytes: fallback_size,
+                    },
                 )
                 .await;
             }
@@ -93,27 +100,30 @@ pub async fn download_media_list(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct OversizeCtx<'a> {
+    ticket_id: &'a str,
+    chat_id: i64,
+    reply_to_message_id: i64,
+    idx: usize,
+    size_bytes: u64,
+}
+
 async fn handle_oversize(
     client: &TelegramClient,
     store: &FeedbackStore,
     ticket_media_dir: &Path,
-    ticket_id: &str,
-    chat_id: i64,
-    reply_to_message_id: i64,
-    idx: usize,
     mref: &MediaRef,
-    size_bytes: u64,
+    ctx: OversizeCtx<'_>,
 ) {
-    let oversize_mb = ((size_bytes as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0;
+    let oversize_mb = ((ctx.size_bytes as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0;
     let mut rel_path = String::new();
-    let mut saved_size = size_bytes as i64;
+    let mut saved_size = ctx.size_bytes as i64;
 
     if let Some(thumb_id) = &mref.thumb_file_id {
-        let preview_name = format!("{idx:02}_preview.jpg");
+        let preview_name = format!("{:02}_preview.jpg", ctx.idx);
         let preview_dest = ticket_media_dir.join(&preview_name);
         if let Ok(written) = client.download_file(thumb_id, &preview_dest).await {
-            rel_path = format!("media/{ticket_id}/{preview_name}");
+            rel_path = format!("media/{}/{preview_name}", ctx.ticket_id);
             saved_size = written as i64;
         }
     }
@@ -123,25 +133,79 @@ async fn handle_oversize(
     } else {
         "image/jpeg"
     };
-    let _ = store.add_attachment(
-        ticket_id,
-        mref.kind,
-        &rel_path,
-        mime,
-        saved_size,
-        Some(oversize_mb),
-        &mref.file_unique_id,
-    );
+    let _ = store.add_attachment(NewAttachment {
+        ticket_id: ctx.ticket_id,
+        kind: mref.kind,
+        rel_path: &rel_path,
+        mime_type: mime,
+        size_bytes: saved_size,
+        oversize_mb: Some(oversize_mb),
+        file_unique_id: &mref.file_unique_id,
+    });
 
     let msg_text = format!(
-        "Записал #{ticket_id}, но видео весит {oversize_mb:.1} МБ (лимит ботов Telegram — 20 МБ). Сохранил превью-кадр; если важно движение — ответь реплаем на это сообщение коротким роликом со сжатием, я прикреплю его к #{ticket_id}."
+        "Записал #{}, но видео весит {oversize_mb:.1} МБ (лимит ботов Telegram — 20 МБ). Сохранил превью-кадр; если важно движение — ответь реплаем на это сообщение коротким роликом со сжатием, я прикреплю его к #{}.",
+        ctx.ticket_id, ctx.ticket_id
     );
     if let Ok(sent) = client
-        .send_message(chat_id, &msg_text, None, Some(reply_to_message_id))
+        .send_message(ctx.chat_id, &msg_text, None, Some(ctx.reply_to_message_id))
         .await
     {
-        let _ = store.record_message(chat_id, sent.message_id, ticket_id, "bot", &msg_text);
+        let _ = store.record_message(
+            ctx.chat_id,
+            sent.message_id,
+            ctx.ticket_id,
+            "bot",
+            &msg_text,
+        );
     }
+}
+
+fn ingest_single_result_file(store: &FeedbackStore, result_path: &Path) -> Option<TicketRow> {
+    let stem_id = result_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".result.json"))
+        .unwrap_or("")
+        .to_string();
+
+    let parsed: Result<TriageResult, anyhow::Error> = fs::read_to_string(result_path)
+        .map_err(anyhow::Error::from)
+        .and_then(|raw| {
+            let res: TriageResult = serde_json::from_str(&raw)?;
+            res.validate()?;
+            if res.ticket_id != stem_id {
+                anyhow::bail!(
+                    "несовпадение ticket_id: ожидали '{}', получили '{}'",
+                    stem_id,
+                    res.ticket_id
+                );
+            }
+            Ok(res)
+        });
+
+    let result = match parsed {
+        Ok(r) => r,
+        Err(err) => {
+            warn!("Некорректный result-файл для {stem_id}: {err}");
+            let _ = store.reset_triage_inflight(Some(&stem_id));
+            let _ = fs::remove_file(result_path);
+            return None;
+        }
+    };
+
+    let updated = match store.apply_triage_result(&result) {
+        Ok(u) => u,
+        Err(err) => {
+            warn!(
+                "Не удалось применить triage result {}: {err}",
+                result.ticket_id
+            );
+            return None;
+        }
+    };
+    let _ = fs::remove_file(result_path);
+    updated
 }
 
 /// Watch `<project>/data/feedback/packets/*.result.json` across all projects and reply to Telegram.
@@ -174,41 +238,7 @@ pub async fn ingest_all_result_files(client: &TelegramClient, hub_root: &Path) -
         };
 
         for result_path in files {
-            let stem_id = result_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .trim_end_matches(".result.json")
-                .to_string();
-
-            let parsed: Result<TriageResult, _> = fs::read_to_string(&result_path)
-                .map_err(anyhow::Error::from)
-                .and_then(|raw| {
-                    let res: TriageResult = serde_json::from_str(&raw)?;
-                    res.validate()?;
-                    Ok(res)
-                });
-
-            let result = match parsed {
-                Ok(r) => r,
-                Err(err) => {
-                    warn!("Некорректный result-файл для {stem_id}: {err}");
-                    let _ = store.reset_triage_inflight(Some(&stem_id));
-                    let _ = fs::remove_file(&result_path);
-                    continue;
-                }
-            };
-
-            let updated = match store.apply_triage_result(&result) {
-                Ok(u) => u,
-                Err(err) => {
-                    warn!("Не удалось применить triage result {}: {err}", result.ticket_id);
-                    continue;
-                }
-            };
-            let _ = fs::remove_file(&result_path);
-
-            let Some(ticket) = updated else {
+            let Some(ticket) = ingest_single_result_file(&store, &result_path) else {
                 continue;
             };
             total += 1;
@@ -255,4 +285,65 @@ pub async fn ingest_all_result_files(client: &TelegramClient, hub_root: &Path) -
         }
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ingest_single_result_file;
+    use crate::store::{FeedbackStore, NewTicketInput};
+    use std::fs;
+
+    #[test]
+    fn ingest_rejects_mismatched_ticket_id_and_resets_stem_inflight() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = FeedbackStore::open(&dir.path().join("feedback.db")).expect("open");
+        let t1 = store
+            .create_ticket(NewTicketInput {
+                prefix: "HM".into(),
+                chat_id: -1001,
+                trigger_message_id: 1,
+                author_label: "Олег".into(),
+                author_hash: "h1".into(),
+                author_tg_id: Some(1),
+                author_username: None,
+                kind: "bug".into(),
+                raw_text: "Первый тикет".into(),
+                parent_message: None,
+            })
+            .expect("t1");
+        let t2 = store
+            .create_ticket(NewTicketInput {
+                prefix: "HM".into(),
+                chat_id: -1001,
+                trigger_message_id: 2,
+                author_label: "Иван".into(),
+                author_hash: "h2".into(),
+                author_tg_id: Some(2),
+                author_username: None,
+                kind: "idea".into(),
+                raw_text: "Второй тикет".into(),
+                parent_message: None,
+            })
+            .expect("t2");
+        store.mark_triage_started(&t1.id).expect("inflight");
+
+        let result_path = dir.path().join(format!("{}.result.json", t1.id));
+        fs::write(
+            &result_path,
+            format!(
+                r#"{{"ticket_id":"{}","kind":"bug","title":"Подмена","summary_ru":"Не должно примениться","area":"ui"}}"#,
+                t2.id
+            ),
+        )
+        .expect("write");
+
+        let ingested = ingest_single_result_file(&store, &result_path);
+        assert!(ingested.is_none());
+        assert!(!result_path.exists());
+        let row1 = store.get_ticket(&t1.id).expect("get1").expect("row1");
+        assert_eq!(row1.triage_inflight, 0);
+        let row2 = store.get_ticket(&t2.id).expect("get2").expect("row2");
+        assert_eq!(row2.status, "pending_triage");
+        assert!(row2.ai_title.is_none());
+    }
 }

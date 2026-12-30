@@ -1,8 +1,8 @@
 use crate::bridge::{run_bridge_loop, run_triage_tick};
 use crate::config::{
     default_areas, ensure_gitignore_has_feedback, install_global_skill, load_hub_config,
-    load_projects, resolve_hub_root, save_projects, sync_sidecar_json, validate_prefix,
-    validate_slug, ProjectConfig, ProjectsFile,
+    load_projects, resolve_hub_root, save_projects, sync_sidecar_json, to_posix_path,
+    validate_prefix, validate_slug, ProjectConfig, ProjectsFile,
 };
 use crate::store::{write_queue_markdown, FeedbackStore, TicketRow, OPEN_STATUSES};
 use crate::telegram::TelegramClient;
@@ -13,8 +13,6 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use tokio::sync::Semaphore;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -142,7 +140,13 @@ pub fn run_cli_command(cmd: Commands) -> Result<()> {
             cwd,
             status,
             json: as_json,
-        } => cmd_queue(&hub_root, project.as_deref(), cwd.as_deref(), status, as_json),
+        } => cmd_queue(
+            &hub_root,
+            project.as_deref(),
+            cwd.as_deref(),
+            status,
+            as_json,
+        ),
         Commands::Act {
             ticket_id,
             action,
@@ -174,18 +178,18 @@ pub fn run_cli_command(cmd: Commands) -> Result<()> {
             areas,
             chat_id,
             import_locked_chat,
-        } => cmd_add_project(
-            &hub_root,
-            &slug,
-            &name,
-            &prefix,
-            &path,
-            &backlog,
-            context.as_deref(),
-            areas.as_deref(),
+        } => cmd_add_project(RegisterProjectInput {
+            hub_root: &hub_root,
+            slug: &slug,
+            name: &name,
+            prefix: &prefix,
+            path: &path,
+            backlog: &backlog,
+            context_rel_path: context.as_deref(),
+            areas_csv: areas.as_deref(),
             chat_id,
             import_locked_chat,
-        ),
+        }),
         Commands::TriageNow { project, ticket_id } => {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -197,7 +201,6 @@ pub fn run_cli_command(cmd: Commands) -> Result<()> {
                 project.as_deref(),
                 ticket_id.as_deref(),
                 true,
-                Arc::new(Semaphore::new(1)),
                 &mut inflight,
             ))?;
             println!("Запущено разборов Helium: {count}");
@@ -365,13 +368,8 @@ async fn cmd_act(
             )
             .await
         {
-            let _ = store.record_message(
-                updated.chat_id,
-                sent.message_id,
-                &updated.id,
-                "bot",
-                &text,
-            );
+            let _ =
+                store.record_message(updated.chat_id, sent.message_id, &updated.id, "bot", &text);
         }
     }
 
@@ -392,7 +390,9 @@ fn build_act_reply_text(
             note.unwrap_or("подскажи, пожалуйста, чуть подробнее, как это воспроизвести.")
         )),
         TicketAction::Done => {
-            let ver_part = version.map(|v| format!(" (версия {v})")).unwrap_or_default();
+            let ver_part = version
+                .map(|v| format!(" (версия {v})"))
+                .unwrap_or_default();
             let note_part = note.map(|n| format!(" — {n}")).unwrap_or_default();
             Some(format!("✅ Починили #{ticket_id}{ver_part}{note_part}"))
         }
@@ -408,30 +408,31 @@ fn build_act_reply_text(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn register_project(
-    hub_root: &Path,
-    slug: &str,
-    name: &str,
-    prefix: &str,
-    path: &Path,
-    backlog: &str,
-    context_rel_path: Option<&str>,
-    areas_csv: Option<&str>,
-    chat_id: Option<i64>,
-    import_locked_chat: bool,
-) -> Result<ProjectConfig> {
-    let clean_slug = validate_slug(slug)?;
-    let clean_prefix = validate_prefix(prefix)?;
-    let clean_name = name.trim();
+pub struct RegisterProjectInput<'a> {
+    pub hub_root: &'a Path,
+    pub slug: &'a str,
+    pub name: &'a str,
+    pub prefix: &'a str,
+    pub path: &'a Path,
+    pub backlog: &'a str,
+    pub context_rel_path: Option<&'a str>,
+    pub areas_csv: Option<&'a str>,
+    pub chat_id: Option<i64>,
+    pub import_locked_chat: bool,
+}
+
+pub fn register_project(input: RegisterProjectInput<'_>) -> Result<ProjectConfig> {
+    let clean_slug = validate_slug(input.slug)?;
+    let clean_prefix = validate_prefix(input.prefix)?;
+    let clean_name = input.name.trim();
     if clean_name.is_empty() {
         bail!("Название проекта не может быть пустым");
     }
-    if !path.is_dir() {
-        bail!("Папка проекта не найдена: {}", path.display());
+    if !input.path.is_dir() {
+        bail!("Папка проекта не найдена: {}", input.path.display());
     }
 
-    let areas: Vec<String> = match areas_csv {
+    let areas: Vec<String> = match input.areas_csv {
         Some(csv) if !csv.trim().is_empty() => csv
             .split(',')
             .map(|s| s.trim().to_lowercase())
@@ -440,19 +441,14 @@ pub fn register_project(
         _ => default_areas(),
     };
 
-    let canonical_root = fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .replace('\\', "/")
-        .trim_start_matches("//?/")
-        .to_string();
+    let canonical_root = to_posix_path(input.path);
 
-    let mut resolved_chat_id = chat_id;
+    let mut resolved_chat_id = input.chat_id;
     let existing_db = PathBuf::from(&canonical_root)
         .join("data")
         .join("feedback")
         .join("feedback.db");
-    if resolved_chat_id.is_none() && import_locked_chat && existing_db.is_file() {
+    if resolved_chat_id.is_none() && input.import_locked_chat && existing_db.is_file() {
         if let Ok(store) = FeedbackStore::open(&existing_db) {
             resolved_chat_id = store
                 .get_meta("locked_chat_id")
@@ -462,15 +458,13 @@ pub fn register_project(
         }
     }
 
-    let mut projects = load_projects(hub_root)?;
+    let mut projects = load_projects(input.hub_root)?;
     if resolved_chat_id.is_none() {
-        resolved_chat_id = projects
-            .projects
-            .get(&clean_slug)
-            .and_then(|p| p.chat_id);
+        resolved_chat_id = projects.projects.get(&clean_slug).and_then(|p| p.chat_id);
     }
 
-    let resolved_context = context_rel_path
+    let resolved_context = input
+        .context_rel_path
         .map(|s| s.trim().replace('\\', "/"))
         .filter(|s| !s.is_empty())
         .or_else(|| {
@@ -484,10 +478,10 @@ pub fn register_project(
         name: clean_name.to_string(),
         prefix: clean_prefix,
         root_path: canonical_root,
-        backlog_rel_path: if backlog.trim().is_empty() {
+        backlog_rel_path: if input.backlog.trim().is_empty() {
             "docs/BACKLOG.md".to_string()
         } else {
-            backlog.trim().replace('\\', "/")
+            input.backlog.trim().replace('\\', "/")
         },
         context_rel_path: resolved_context,
         chat_id: resolved_chat_id,
@@ -496,36 +490,13 @@ pub fn register_project(
 
     ensure_gitignore_has_feedback(&cfg.root_dir())?;
     projects.projects.insert(clean_slug, cfg.clone());
-    save_projects(hub_root, &projects)?;
-    let _ = sync_sidecar_json(hub_root, &projects);
+    save_projects(input.hub_root, &projects)?;
+    let _ = sync_sidecar_json(input.hub_root, &projects);
     Ok(cfg)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cmd_add_project(
-    hub_root: &Path,
-    slug: &str,
-    name: &str,
-    prefix: &str,
-    path: &Path,
-    backlog: &str,
-    context: Option<&str>,
-    areas_csv: Option<&str>,
-    chat_id: Option<i64>,
-    import_locked_chat: bool,
-) -> Result<()> {
-    let cfg = register_project(
-        hub_root,
-        slug,
-        name,
-        prefix,
-        path,
-        backlog,
-        context,
-        areas_csv,
-        chat_id,
-        import_locked_chat,
-    )?;
+fn cmd_add_project(input: RegisterProjectInput<'_>) -> Result<()> {
+    let cfg = register_project(input)?;
     println!(
         "Проект '{}' (#{}) добавлен -> {} (chat_id: {:?})",
         cfg.name, cfg.prefix, cfg.root_path, cfg.chat_id

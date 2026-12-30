@@ -281,8 +281,12 @@ fn extract_bullet_notes(body: Option<&str>) -> Vec<String> {
     let items: Vec<String> = raw
         .lines()
         .map(str::trim)
-        .filter(|l| l.starts_with("- ") || l.starts_with("* ") || l.starts_with("• "))
-        .map(|l| l[2..].trim().to_string())
+        .filter_map(|l| {
+            l.strip_prefix("- ")
+                .or_else(|| l.strip_prefix("* "))
+                .or_else(|| l.strip_prefix("• "))
+        })
+        .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .take(5)
         .collect();
@@ -323,7 +327,11 @@ pub async fn check_for_updates(cfg: &HubConfig) -> UpdateCheckResult {
 
     // If the release bundles an official UPD-01 `latest.json` manifest, prefer it directly.
     if let Some(manifest_asset) = gh.assets.iter().find(|a| a.name == "latest.json") {
-        if let Ok(m_resp) = client.get(&manifest_asset.browser_download_url).send().await {
+        if let Ok(m_resp) = client
+            .get(&manifest_asset.browser_download_url)
+            .send()
+            .await
+        {
             if m_resp.status().is_success() {
                 if let Ok(manifest) = m_resp.json::<UnifiedReleaseManifest>().await {
                     return manifest_to_result(manifest);
@@ -386,7 +394,10 @@ pub async fn download_verified_installer(
     if !resp.status().is_success() {
         bail!("Сервер обновлений вернул HTTP {}", resp.status().as_u16());
     }
-    let bytes = resp.bytes().await.context("Ошибка загрузки файла обновления")?;
+    let bytes = resp
+        .bytes()
+        .await
+        .context("Ошибка загрузки файла обновления")?;
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     let actual = format!("{:x}", hasher.finalize());
@@ -434,5 +445,14 @@ mod tests {
         let res = manifest_to_result(m);
         assert!(res.available);
         assert_eq!(res.urgency, "critical");
+    }
+
+    #[test]
+    fn extract_bullet_notes_handles_unicode_bullets() {
+        let notes = extract_bullet_notes(Some("• Исправлен баг\n- Вторая строка\n* Третья строка"));
+        assert_eq!(
+            notes,
+            vec!["Исправлен баг", "Вторая строка", "Третья строка"]
+        );
     }
 }

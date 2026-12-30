@@ -115,13 +115,3 @@ export function formatShortAuthor(
   }
   return authorDisplay;
 }
-
-export function formatSyncTime(iso: string | null): string {
-  if (!iso) return "—";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("ru-RU", {
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}

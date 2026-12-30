@@ -60,7 +60,12 @@ pub async fn run_poller_loop(
     loop {
         let cfg = load_hub_config(&hub_root);
         let Some(token) = cfg.bot_token.clone() else {
-            set_status(&status, None, "no_token", Some("Заполните FEEDBACK_BOT_TOKEN в .env".into()));
+            set_status(
+                &status,
+                None,
+                "no_token",
+                Some("Заполните FEEDBACK_BOT_TOKEN в .env".into()),
+            );
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {}
                 _ = cmd_rx.recv() => {}
@@ -85,7 +90,12 @@ pub async fn run_poller_loop(
                 uname
             }
             Err(TelegramError::Unauthorized) => {
-                set_status(&status, None, "auth_error", Some(TelegramError::Unauthorized.to_string()));
+                set_status(
+                    &status,
+                    None,
+                    "auth_error",
+                    Some(TelegramError::Unauthorized.to_string()),
+                );
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 continue;
             }
@@ -144,62 +154,77 @@ pub async fn run_poller_loop(
                 continue;
             };
 
-            match res {
-                Ok(updates) => {
-                    set_status(&status, Some(bot_username.clone()), "connected", None);
-                    let fresh_cfg = load_hub_config(&hub_root);
-                    for upd in updates {
-                        let next_offset = upd.update_id + 1;
-                        if let Err(err) =
-                            handle_update(&client, &fresh_cfg, &bot_username, &mut ring, upd).await
-                        {
-                            warn!("Ошибка обработки обновления Telegram: {err}");
-                        }
-                        if let Ok(hub_store) = HubStateStore::open(&fresh_cfg.hub_db_path()) {
-                            let _ = hub_store.set_update_offset(next_offset);
-                        }
-                    }
-                    touch_sync(&status);
+            if apply_poll_result(&client, &hub_root, &status, &bot_username, &mut ring, res).await {
+                break;
+            }
+        }
+    }
+}
+
+async fn apply_poll_result(
+    client: &TelegramClient,
+    hub_root: &Path,
+    status: &Arc<RwLock<RuntimeStatus>>,
+    bot_username: &str,
+    ring: &mut MediaRing,
+    res: Result<Vec<Update>, TelegramError>,
+) -> bool {
+    match res {
+        Ok(updates) => {
+            set_status(status, Some(bot_username.to_string()), "connected", None);
+            let fresh_cfg = load_hub_config(hub_root);
+            for upd in updates {
+                let next_offset = upd.update_id + 1;
+                if let Err(err) = handle_update(client, &fresh_cfg, bot_username, ring, upd).await {
+                    warn!("Ошибка обработки обновления Telegram: {err}");
                 }
-                Err(TelegramError::RetryAfter(wait)) => {
-                    set_status(
-                        &status,
-                        Some(bot_username.clone()),
-                        "reconnecting",
-                        Some(format!("Пауза Telegram: {wait} с")),
-                    );
-                    tokio::time::sleep(Duration::from_secs(wait + 1)).await;
-                }
-                Err(TelegramError::Conflict) => {
-                    set_status(
-                        &status,
-                        Some(bot_username.clone()),
-                        "conflict",
-                        Some(TelegramError::Conflict.to_string()),
-                    );
-                    warn!("Обнаружен 409 Conflict — жду 15 с перед повтором");
-                    tokio::time::sleep(Duration::from_secs(15)).await;
-                }
-                Err(TelegramError::Unauthorized | TelegramError::Forbidden) => {
-                    set_status(
-                        &status,
-                        Some(bot_username.clone()),
-                        "auth_error",
-                        Some("Ошибка авторизации бота (401/403)".to_string()),
-                    );
-                    tokio::time::sleep(Duration::from_secs(20)).await;
-                    break;
-                }
-                Err(err) => {
-                    set_status(
-                        &status,
-                        Some(bot_username.clone()),
-                        "reconnecting",
-                        Some(err.to_string()),
-                    );
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                if let Ok(hub_store) = HubStateStore::open(&fresh_cfg.hub_db_path()) {
+                    let _ = hub_store.set_update_offset(next_offset);
                 }
             }
+            touch_sync(status);
+            false
+        }
+        Err(TelegramError::RetryAfter(wait)) => {
+            set_status(
+                status,
+                Some(bot_username.to_string()),
+                "reconnecting",
+                Some(format!("Пауза Telegram: {wait} с")),
+            );
+            tokio::time::sleep(Duration::from_secs(wait + 1)).await;
+            false
+        }
+        Err(TelegramError::Conflict) => {
+            set_status(
+                status,
+                Some(bot_username.to_string()),
+                "conflict",
+                Some(TelegramError::Conflict.to_string()),
+            );
+            warn!("Обнаружен 409 Conflict — жду 15 с перед повтором");
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            false
+        }
+        Err(TelegramError::Unauthorized | TelegramError::Forbidden) => {
+            set_status(
+                status,
+                Some(bot_username.to_string()),
+                "auth_error",
+                Some("Ошибка авторизации бота (401/403)".to_string()),
+            );
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            true
+        }
+        Err(err) => {
+            set_status(
+                status,
+                Some(bot_username.to_string()),
+                "reconnecting",
+                Some(err.to_string()),
+            );
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            false
         }
     }
 }
@@ -303,11 +328,7 @@ async fn handle_message(
         return Ok(());
     }
 
-    let text = msg
-        .text
-        .as_deref()
-        .or(msg.caption.as_deref())
-        .unwrap_or("");
+    let text = msg.text.as_deref().or(msg.caption.as_deref()).unwrap_or("");
 
     // /claim <code> (works in DM or group when owner isn't locked yet) & /whoami in private chat
     if !is_edit {
@@ -347,50 +368,26 @@ async fn handle_message(
     };
 
     // Privacy-first passive roster upsert: records only public member metadata, never message text.
-    let hub_store = HubStateStore::open(&cfg.hub_db_path())?;
-    record_passive_member(Some(client), &cfg.hub_root, &hub_store, msg.chat.id, sender, None).await;
-    if let Some(joined) = &msg.new_chat_members {
-        for user in joined {
-            record_passive_member(Some(client), &cfg.hub_root, &hub_store, msg.chat.id, user, Some("member"))
-                .await;
-        }
-    }
-    if let Some(left) = &msg.left_chat_member {
-        let _ = hub_store.remove_member(msg.chat.id, left.id);
-    }
+    record_chat_presence(client, cfg, msg, sender).await;
 
     let media_refs = extract_media_refs(msg);
     let store = FeedbackStore::open(&project.db_path())?;
 
     if is_edit {
-        if let Some(ticket_id) = store.find_ticket_by_message(msg.chat.id, msg.message_id)? {
-            if store
-                .get_ticket(&ticket_id)?
-                .is_some_and(|t| t.status == "trashed")
-            {
-                return Ok(());
-            }
-            let cleaned = detect_report_trigger(text, bot_username)
-                .map(|(_, c)| c)
-                .unwrap_or_else(|| text.trim().to_string());
-            if !cleaned.is_empty() {
-                store.append_to_ticket(
-                    &ticket_id,
-                    msg.chat.id,
-                    msg.message_id,
-                    &format!("[Правка]: {cleaned}"),
-                    true,
-                )?;
-                write_queue_markdown(&store, &project.name, &project.queue_md_path())?;
-            }
-        }
+        handle_edited_message(&store, project, msg, text, bot_username)?;
         return Ok(());
     }
 
     // Active album continuation (remaining photos/videos of an already triggered album)
     if let Some(gid) = &msg.media_group_id {
         if let Some(album_ticket_id) = ring.get_active_album(msg.chat.id, gid) {
-            store.append_to_ticket(&album_ticket_id, msg.chat.id, msg.message_id, text.trim(), true)?;
+            store.append_to_ticket(
+                &album_ticket_id,
+                msg.chat.id,
+                msg.message_id,
+                text.trim(),
+                true,
+            )?;
             download_media_list(
                 client,
                 &store,
@@ -419,37 +416,8 @@ async fn handle_message(
     }
 
     // Reply to an existing tracked ticket or bot reply -> append as follow-up (ignore trashed tickets)
-    if let Some(parent) = &msg.reply_to_message {
-        if let Some(existing_id) = store.find_ticket_by_message(msg.chat.id, parent.message_id)? {
-            if store
-                .get_ticket(&existing_id)?
-                .is_some_and(|t| t.status == "trashed")
-            {
-                return Ok(());
-            }
-            store.append_to_ticket(&existing_id, msg.chat.id, msg.message_id, text.trim(), true)?;
-            let mut collected = Vec::new();
-            if let Some(gid) = &msg.media_group_id {
-                collected.extend(ring.pop_album_siblings(msg.chat.id, gid));
-                ring.register_album(msg.chat.id, gid.clone(), existing_id.clone());
-            }
-            collected.extend(media_refs);
-            download_media_list(
-                client,
-                &store,
-                project,
-                &existing_id,
-                msg.chat.id,
-                msg.message_id,
-                &collected,
-            )
-            .await;
-            let _ = client
-                .set_message_reaction(msg.chat.id, msg.message_id, REACTION_ACCEPT)
-                .await;
-            write_queue_markdown(&store, &project.name, &project.queue_md_path())?;
-            return Ok(());
-        }
+    if handle_reply_followup(client, &store, project, ring, msg, text, &media_refs).await? {
+        return Ok(());
     }
 
     // Explicit report trigger (/bug, #баг, /idea, #идея, /ux, #дизайн, @bot)
@@ -460,9 +428,11 @@ async fn handle_message(
             project,
             ring,
             msg,
-            kind,
-            &cleaned_text,
-            &media_refs,
+            TriggerPayload {
+                kind,
+                cleaned_text: &cleaned_text,
+                own_media: &media_refs,
+            },
         )
         .await?;
         return Ok(());
@@ -479,6 +449,123 @@ async fn handle_message(
     }
 
     Ok(())
+}
+
+async fn record_chat_presence(
+    client: &TelegramClient,
+    cfg: &HubConfig,
+    msg: &Message,
+    sender: &crate::telegram::User,
+) {
+    let hub_store = match HubStateStore::open(&cfg.hub_db_path()) {
+        Ok(store) => store,
+        Err(err) => {
+            warn!("Не удалось открыть hub.db в record_chat_presence: {err}");
+            return;
+        }
+    };
+    record_passive_member(
+        Some(client),
+        &cfg.hub_root,
+        &hub_store,
+        msg.chat.id,
+        sender,
+        None,
+    )
+    .await;
+    if let Some(joined) = &msg.new_chat_members {
+        for user in joined {
+            record_passive_member(
+                Some(client),
+                &cfg.hub_root,
+                &hub_store,
+                msg.chat.id,
+                user,
+                Some("member"),
+            )
+            .await;
+        }
+    }
+    if let Some(left) = &msg.left_chat_member {
+        let _ = hub_store.remove_member(msg.chat.id, left.id);
+    }
+}
+
+fn handle_edited_message(
+    store: &FeedbackStore,
+    project: &ProjectConfig,
+    msg: &Message,
+    text: &str,
+    bot_username: &str,
+) -> anyhow::Result<()> {
+    let Some(ticket_id) = store.find_ticket_by_message(msg.chat.id, msg.message_id)? else {
+        return Ok(());
+    };
+    if store
+        .get_ticket(&ticket_id)?
+        .is_some_and(|t| t.status == "trashed")
+    {
+        return Ok(());
+    }
+    let cleaned = detect_report_trigger(text, bot_username)
+        .map(|(_, c)| c)
+        .unwrap_or_else(|| text.trim().to_string());
+    if !cleaned.is_empty() {
+        store.append_to_ticket(
+            &ticket_id,
+            msg.chat.id,
+            msg.message_id,
+            &format!("[Правка]: {cleaned}"),
+            true,
+        )?;
+        write_queue_markdown(store, &project.name, &project.queue_md_path())?;
+    }
+    Ok(())
+}
+
+async fn handle_reply_followup(
+    client: &TelegramClient,
+    store: &FeedbackStore,
+    project: &ProjectConfig,
+    ring: &mut MediaRing,
+    msg: &Message,
+    text: &str,
+    media_refs: &[MediaRef],
+) -> anyhow::Result<bool> {
+    let Some(parent) = &msg.reply_to_message else {
+        return Ok(false);
+    };
+    let Some(existing_id) = store.find_ticket_by_message(msg.chat.id, parent.message_id)? else {
+        return Ok(false);
+    };
+    if store
+        .get_ticket(&existing_id)?
+        .is_some_and(|t| t.status == "trashed")
+    {
+        return Ok(true);
+    }
+    store.append_to_ticket(&existing_id, msg.chat.id, msg.message_id, text.trim(), true)?;
+    let mut collected = Vec::new();
+    if let Some(gid) = &msg.media_group_id {
+        collected.extend(ring.pop_album_siblings(msg.chat.id, gid));
+        ring.register_album(msg.chat.id, gid.clone(), existing_id.clone());
+    }
+    collected.extend(media_refs.iter().cloned());
+    download_media_list(
+        client,
+        store,
+        project,
+        &existing_id,
+        msg.chat.id,
+        msg.message_id,
+        &collected,
+    )
+    .await;
+    let _ = client
+        .set_message_reaction(msg.chat.id, msg.message_id, REACTION_ACCEPT)
+        .await;
+    write_queue_markdown(store, &project.name, &project.queue_md_path())?;
+    Ok(true)
 }
 
 async fn handle_claim_command(
@@ -541,7 +628,10 @@ async fn handle_bind_command(
         let _ = client
             .send_message(
                 msg.chat.id,
-                &format!("Проект <code>{}</code> не найден в projects.yaml.", escape_html(&slug)),
+                &format!(
+                    "Проект <code>{}</code> не найден в projects.yaml.",
+                    escape_html(&slug)
+                ),
                 Some("HTML"),
                 Some(msg.message_id),
             )
@@ -566,16 +656,19 @@ async fn handle_bind_command(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct TriggerPayload<'a> {
+    kind: TicketKind,
+    cleaned_text: &'a str,
+    own_media: &'a [MediaRef],
+}
+
 async fn create_ticket_from_trigger(
     client: &TelegramClient,
     store: &FeedbackStore,
     project: &ProjectConfig,
     ring: &mut MediaRing,
     msg: &Message,
-    kind: TicketKind,
-    cleaned_text: &str,
-    own_media: &[MediaRef],
+    trigger: TriggerPayload<'_>,
 ) -> anyhow::Result<()> {
     let Some(sender) = &msg.from else {
         return Ok(());
@@ -614,8 +707,8 @@ async fn create_ticket_from_trigger(
         }
     }
 
-    if !cleaned_text.is_empty() {
-        parts.push(cleaned_text.to_string());
+    if !trigger.cleaned_text.is_empty() {
+        parts.push(trigger.cleaned_text.to_string());
     }
     if let Some(gid) = &msg.media_group_id {
         collected.extend(ring.pop_album_siblings(msg.chat.id, gid));
@@ -623,7 +716,10 @@ async fn create_ticket_from_trigger(
 
     let mut seen_uids: HashSet<String> = HashSet::new();
     let mut deduped: Vec<MediaRef> = Vec::new();
-    for item in collected.into_iter().chain(own_media.iter().cloned()) {
+    for item in collected
+        .into_iter()
+        .chain(trigger.own_media.iter().cloned())
+    {
         if seen_uids.insert(item.file_unique_id.clone()) {
             deduped.push(item);
         }
@@ -648,7 +744,7 @@ async fn create_ticket_from_trigger(
         author_hash,
         author_tg_id: Some(author_user.id),
         author_username: author_user.username.clone(),
-        kind: kind.as_str().to_string(),
+        kind: trigger.kind.as_str().to_string(),
         raw_text: parts.join("\n").trim().to_string(),
         parent_message: parent_entry,
     })?;

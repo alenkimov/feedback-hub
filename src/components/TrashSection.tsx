@@ -3,6 +3,7 @@ import { ChevronRight, RotateCcw, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { kindLabel } from "../format";
 import type { TicketDto } from "../types";
+import { InlineCardError } from "./ErrorBanner";
 
 interface TrashSectionProps {
   slug: string;
@@ -13,6 +14,7 @@ interface TrashSectionProps {
 export function TrashSection({ slug, items, onChanged }: TrashSectionProps) {
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   if (items.length === 0) {
     return null;
@@ -20,9 +22,12 @@ export function TrashSection({ slug, items, onChanged }: TrashSectionProps) {
 
   async function handleRestore(ticketId: string) {
     setBusyId(ticketId);
+    setError(null);
     try {
       await invoke("restore_ticket", { slug, ticketId });
       await onChanged();
+    } catch (err) {
+      setError(String(err));
     } finally {
       setBusyId(null);
     }
@@ -30,9 +35,12 @@ export function TrashSection({ slug, items, onChanged }: TrashSectionProps) {
 
   async function handlePurge(ticketId: string) {
     setBusyId(ticketId);
+    setError(null);
     try {
       await invoke("purge_ticket", { slug, ticketId });
       await onChanged();
+    } catch (err) {
+      setError(String(err));
     } finally {
       setBusyId(null);
     }
@@ -40,10 +48,13 @@ export function TrashSection({ slug, items, onChanged }: TrashSectionProps) {
 
   async function handleEmptyTrash() {
     setBusyId("__all__");
+    setError(null);
     try {
       await invoke("empty_trash", { slug });
       setConfirmEmpty(false);
       await onChanged();
+    } catch (err) {
+      setError(String(err));
     } finally {
       setBusyId(null);
     }
@@ -72,6 +83,7 @@ export function TrashSection({ slug, items, onChanged }: TrashSectionProps) {
         </summary>
 
         <div className="mt-2 space-y-2 border-t border-[var(--border-default)] pt-2">
+          {error && <InlineCardError message={error} />}
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-[var(--text-muted)]">
               Скрыты из очереди и QUEUE.md
